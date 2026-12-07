@@ -34,10 +34,6 @@ var _terminated := false
 var _truncated := false
 var _events := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
-# 待执行的 RESET 参数
-var _pending_reset := {}
-
-
 func _init() -> void:
 	pause_mode = Node.PAUSE_MODE_PROCESS
 	process_priority = -100
@@ -184,9 +180,6 @@ func _await_and_handle_command() -> void:
 		_frames_in_step = 0
 		_phase = Phase.STEPPING
 	elif op == TCPBridgeScript.OPCODE_RESET:
-		_pending_reset = cmd
-		if int(cmd["frame_skip"]) > 0:
-			frame_skip = int(cmd["frame_skip"])
 		_apply_reset(cmd)
 	elif op == TCPBridgeScript.OPCODE_CLOSE:
 		_bridge.stop()
@@ -208,11 +201,31 @@ func _send_current_state() -> void:
 
 
 func _apply_reset(cmd: Dictionary) -> void:
+	var zone_id := str(cmd["zone"])
+	var zone_data := _resolve_zone(zone_id)
+	if zone_data == null:
+		_reject_reset("Unknown zone '%s'." % zone_id)
+		return
+	if zone_data.dlc_id != "" and not ProgressData.is_dlc_available_and_active(zone_data.dlc_id):
+		_reject_reset("Zone '%s' requires available DLC '%s'." % [zone_id, zone_data.dlc_id])
+		return
+
+	var character_id := str(cmd["character_id"])
+	var weapon_id := str(cmd["weapon_id"])
+	var char_data = ItemService.get_element_safe(ItemService.characters, character_id)
+	var weap_data = ItemService.get_element_safe(ItemService.weapons, weapon_id)
+	if char_data == null:
+		_reject_reset("Unavailable character '%s'." % character_id)
+		return
+	if weap_data == null:
+		_reject_reset("Unavailable weapon '%s'." % weapon_id)
+		return
+
 	var ep_seed := int(cmd.get("seed", 0))
 	seed(ep_seed)
-	var utils_node = get_node_or_null("/root/Utils")
-	if is_instance_valid(utils_node) and utils_node.has_method("set_rng_seed"):
-		utils_node.set_rng_seed(ep_seed)
+	Utils.set_rng_seed(ep_seed)
+	if int(cmd["frame_skip"]) > 0:
+		frame_skip = int(cmd["frame_skip"])
 	current_action_vec = Vector2.ZERO
 	_terminated = false
 	_truncated = false
@@ -220,46 +233,35 @@ func _apply_reset(cmd: Dictionary) -> void:
 	_main_node = null
 	_player_node = null
 
-	_configure_run_data(
-		int(cmd.get("wave", 1)),
-		str(cmd.get("character_id", "character_well_rounded")),
-		str(cmd.get("weapon_id", "weapon_smg_1"))
-	)
+	# Reset initializes bosses and elites using the selected zone.
+	RunData.current_zone = zone_data.my_id
+	RunData.reset(false)
+	RunData.add_character(char_data, 0)
+	RunData.add_weapon(weap_data, 0, true)
+	RunData.add_starting_items_and_weapons()
+	RunData.current_wave = max(1, int(cmd["wave"]))
+	ZoneService.current_zone = zone_data.duplicate()
 
 	get_tree().paused = false
 	_phase = Phase.WAIT_SCENE_READY
 	var err := get_tree().change_scene("res://main.tscn")
 	if err != OK:
-		push_error("[NeuroTato] change_scene('res://main.tscn') failed: %d" % err)
+		_reject_reset("Could not load main.tscn (error %d)." % err)
 
 
-func _configure_run_data(wave: int, character_id: String, weapon_id: String) -> void:
-	var rd = get_node_or_null("/root/RunData")
-	if not is_instance_valid(rd):
-		return
-	if "current_zone" in rd:
-		rd.current_zone = 0
-	if rd.has_method("reset"):
-		rd.reset(false)
-	elif rd.has_method("reset_run"):
-		rd.reset_run()
+func _resolve_zone(zone_id: String) -> ZoneData:
+	if zone_id == "crash":
+		zone_id = "0"
+	for zone_data in ZoneService.zones:
+		if zone_id == str(zone_data.my_id) or (zone_id != "" and zone_id == zone_data.dlc_id):
+			return zone_data
+	return null
 
-	var is_svc = get_node_or_null("/root/ItemService")
-	if is_instance_valid(is_svc):
-		var char_data = null
-		var weap_data = null
-		if is_svc.has_method("get_element_safe"):
-			char_data = is_svc.get_element_safe(is_svc.characters, character_id)
-			weap_data = is_svc.get_element_safe(is_svc.weapons, weapon_id)
-		if char_data != null and rd.has_method("add_character"):
-			rd.add_character(char_data, 0)
-		if weap_data != null and rd.has_method("add_weapon"):
-			rd.add_weapon(weap_data, 0, true)
 
-	if rd.has_method("add_starting_items_and_weapons"):
-		rd.add_starting_items_and_weapons()
-	if "current_wave" in rd:
-		rd.current_wave = max(1, wave)
+func _reject_reset(message: String) -> void:
+	_phase = Phase.WAIT_RESET
+	if not _bridge.send_reset_error(message):
+		get_tree().quit(1)
 
 
 # === Mod 模式本地推理（第 5 轮接入 gd_inference.gd） ===

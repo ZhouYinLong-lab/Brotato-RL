@@ -7,7 +7,8 @@
     "RESET": 1,
     "STEP": 2,
     "CLOSE": 3,
-    "STATE": 10
+    "STATE": 10,
+    "RESET_ERROR": 11
   },
   "action": {
     "mode_discrete": 0,

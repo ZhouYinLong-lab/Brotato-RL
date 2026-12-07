@@ -16,7 +16,8 @@ DEFAULT_PROTOCOL_PATH = Path(__file__).resolve().parent.parent / "configs" / "pr
 FRAME_LEN_STRUCT = struct.Struct("<I")
 
 # Client -> Server
-# RESET: opcode(u8), seed(i32), wave(i32), frame_skip(i32), char_len(u16), weapon_len(u16) + utf8 bytes
+# RESET: opcode(u8), seed(i32), wave(i32), frame_skip(i32), char_len(u16),
+# weapon_len(u16), UTF-8 character, UTF-8 weapon, optional UTF-8 zone
 RESET_HEADER_STRUCT = struct.Struct("<BiiiHH")
 # STEP: opcode(u8), action_mode(u8), action_id(i32), move_x(f32), move_y(f32)
 STEP_STRUCT = struct.Struct("<BBiff")
@@ -75,6 +76,7 @@ class ProtocolSpec:
     pickup_dim: int
     step_events_dim: int
     normalization: dict[str, float]
+    opcode_reset_error: int = 11
 
     @property
     def total_obs_floats(self) -> int:
@@ -116,6 +118,7 @@ class ProtocolSpec:
             pickup_dim=int(raw["dims"]["pickup"]),
             step_events_dim=int(raw["dims"]["step_events"]),
             normalization={k: float(v) for k, v in raw["normalization"].items()},
+            opcode_reset_error=int(raw["opcodes"].get("RESET_ERROR", 11)),
         )
 
 
@@ -151,6 +154,7 @@ def encode_reset(
     frame_skip: int | None = None,
     character_id: str = "character_well_rounded",
     weapon_id: str = "weapon_smg_1",
+    zone: int | str = 0,
 ) -> bytes:
     skip = spec.default_frame_skip if frame_skip is None else int(frame_skip)
     char_bytes = character_id.encode("utf-8")
@@ -163,7 +167,9 @@ def encode_reset(
         len(char_bytes),
         len(weapon_bytes),
     )
-    return _frame(header + char_bytes + weapon_bytes)
+    zone_name = str(zone)
+    zone_bytes = zone_name.encode("utf-8") if zone_name != "0" else b""
+    return _frame(header + char_bytes + weapon_bytes + zone_bytes)
 
 
 def encode_step_discrete(spec: ProtocolSpec, action_id: int) -> bytes:
@@ -198,6 +204,8 @@ def _make_mask(valid_count: int, max_len: int) -> np.ndarray:
 
 
 def decode_state(payload: bytes, spec: ProtocolSpec) -> StatePacket:
+    if payload and payload[0] == spec.opcode_reset_error:
+        raise ValueError(f"Godot rejected RESET: {payload[1:].decode('utf-8')}")
     if len(payload) != spec.expected_state_bytes:
         raise ValueError(
             f"State payload size mismatch: got {len(payload)} bytes, "
@@ -305,6 +313,10 @@ if __name__ == "__main__":
     )
     dummy_obs = np.zeros(spec.total_obs_floats, dtype="<f4").tobytes()
     pkt = decode_state(dummy_header + dummy_obs, spec)
+    default_reset = encode_reset(spec)
+    default_payload = default_reset[FRAME_LEN_STRUCT.size:]
+    dlc_reset = encode_reset(spec, zone="abyssal_terrors")
+    assert dlc_reset == _frame(default_payload + b"abyssal_terrors")
     print(f"[OK] Protocol v{spec.version} | State packet size: {spec.expected_state_bytes} bytes")
     print(f"[OK] Tick={pkt.tick}, truncated={pkt.truncated}, enemy_mask_sum={pkt.obs['enemies_mask'].sum():.0f}")
-    print(f"[OK] Reset frame={len(encode_reset(spec))}B, Step frame={len(encode_step_discrete(spec, 3))}B")
+    print(f"[OK] Reset frame={len(default_reset)}B, DLC reset={len(dlc_reset)}B, Step frame={len(encode_step_discrete(spec, 3))}B")

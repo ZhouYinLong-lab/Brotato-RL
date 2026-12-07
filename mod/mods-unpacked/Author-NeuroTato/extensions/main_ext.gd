@@ -1,12 +1,14 @@
 extends "res://main.gd"
 
 var _nt_ctrl: Node = null
+var _nt_gold := 0
 
 
 func _ready() -> void:
-	._ready()
+	# Godot 3 calls the base _ready() before this one.
 	_nt_ctrl = get_node_or_null("/root/NeuroTatoController")
 	if is_instance_valid(_nt_ctrl):
+		_nt_gold = RunData.players_data[0].gold
 		var p := _nt_find_player()
 		_nt_ctrl.register_main(self, p)
 
@@ -44,14 +46,9 @@ func _on_enemy_died(enemy: Enemy, args: Entity.DieArgs) -> void:
 	._on_enemy_died(enemy, args)
 
 
-func on_gold_picked_up(gold: Node, player_index: int) -> void:
-	var rd = get_node_or_null("/root/RunData")
-	var gold_before := -1.0
-	if is_instance_valid(rd) and "players_data" in rd and player_index >= 0 and player_index < rd.players_data.size():
-		gold_before = float(rd.players_data[player_index].gold)
-	.on_gold_picked_up(gold, player_index)
-	if is_instance_valid(_nt_ctrl) and gold_before >= 0.0:
-		var gold_after := float(rd.players_data[player_index].gold)
-		var gained := max(0.0, gold_after - gold_before)
-		if gained > 0.0:
-			_nt_ctrl.record_materials(gained)
+func on_gold_changed(new_value: int, player_index: int) -> void:
+	.on_gold_changed(new_value, player_index)
+	# RunData.add_gold emits this after applying the actual award.
+	if player_index == 0 and is_instance_valid(_nt_ctrl) and _nt_ctrl.is_rl_mode:
+		_nt_ctrl.record_materials(float(new_value - _nt_gold))
+		_nt_gold = new_value

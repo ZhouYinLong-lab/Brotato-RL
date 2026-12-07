@@ -6,6 +6,7 @@ const OPCODE_RESET := 1
 const OPCODE_STEP := 2
 const OPCODE_CLOSE := 3
 const OPCODE_STATE := 10
+const OPCODE_RESET_ERROR := 11
 
 const FLAG_TERMINATED := 1 << 0
 const FLAG_TRUNCATED := 1 << 1
@@ -67,13 +68,19 @@ func recv_command(timeout_ms: int = 30000) -> Dictionary:
 
 	var opcode := buf.get_u8()
 	if opcode == OPCODE_RESET:
+		if buf.get_available_bytes() < 16:
+			return {"ok": false}
 		var seed_val := buf.get_32()
 		var wave_val := buf.get_32()
 		var frame_skip := buf.get_32()
 		var char_len := buf.get_u16()
 		var weapon_len := buf.get_u16()
+		if char_len + weapon_len > buf.get_available_bytes():
+			return {"ok": false}
 		var character_id := buf.get_utf8_string(char_len) if char_len > 0 else ""
 		var weapon_id := buf.get_utf8_string(weapon_len) if weapon_len > 0 else ""
+		var zone_len := buf.get_available_bytes()
+		var zone := buf.get_utf8_string(zone_len) if zone_len > 0 else "0"
 		return {
 			"ok": true,
 			"opcode": OPCODE_RESET,
@@ -82,6 +89,7 @@ func recv_command(timeout_ms: int = 30000) -> Dictionary:
 			"frame_skip": frame_skip,
 			"character_id": character_id,
 			"weapon_id": weapon_id,
+			"zone": zone,
 		}
 	elif opcode == OPCODE_STEP:
 		var action_mode := buf.get_u8()
@@ -100,6 +108,15 @@ func recv_command(timeout_ms: int = 30000) -> Dictionary:
 
 	push_error("[NeuroTato] Unknown opcode: %d" % opcode)
 	return {"ok": false}
+
+
+func send_reset_error(message: String) -> bool:
+	var data := message.to_utf8()
+	var buf := StreamPeerBuffer.new()
+	buf.put_u32(data.size() + 1)
+	buf.put_u8(OPCODE_RESET_ERROR)
+	buf.put_data(data)
+	return _peer.put_data(buf.data_array) == OK
 
 
 func send_state(

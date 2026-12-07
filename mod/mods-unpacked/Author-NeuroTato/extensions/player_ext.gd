@@ -4,7 +4,6 @@ var _nt_ctrl: Node = null
 
 
 func _ready() -> void:
-	._ready()
 	_nt_ctrl = get_node_or_null("/root/NeuroTatoController")
 
 

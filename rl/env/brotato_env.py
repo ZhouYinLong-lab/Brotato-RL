@@ -46,13 +46,16 @@ class BrotatoEnv(gym.Env):
         render_mode: str = "none",
         action_mode: str = "discrete",
         frame_skip: int = 3,
-        wave: int = 1,
-        character_id: str = "character_well_rounded",
-        weapon_id: str = "weapon_smg_1",
+        wave: int | list[int] = 1,
+        character_id: str | list[str] = "character_well_rounded",
+        weapon_id: str | list[str] = "weapon_smg_1",
+        zone: int | str | list[int | str] = 0,
         protocol_spec: ProtocolSpec | None = None,
         reward_config: RewardConfig | dict[str, Any] | None = None,
-        startup_timeout: float = 30.0,
+        startup_timeout: float = 60.0,
+        startup_delay: float = 0.0,
         step_timeout: float = 30.0,
+        fast_simulation: bool = True,
         extra_godot_args: list[str] | None = None,
     ) -> None:
         super().__init__()
@@ -65,11 +68,16 @@ class BrotatoEnv(gym.Env):
         self.render_mode = render_mode
         self.action_mode = action_mode
         self.frame_skip = int(frame_skip)
-        self.default_wave = int(wave)
+        self.default_wave = wave
         self.default_character_id = character_id
         self.default_weapon_id = weapon_id
+        self.default_zone = zone
         self.startup_timeout = float(startup_timeout)
+        self.startup_delay = float(startup_delay)
+        if self.startup_delay < 0:
+            raise ValueError("startup_delay must be nonnegative")
         self.step_timeout = float(step_timeout)
+        self.fast_simulation = fast_simulation
         self.extra_godot_args = list(extra_godot_args or [])
         self.spec = EnvSpec(
             id="NeuroTato/Brotato-v0",
@@ -87,9 +95,12 @@ class BrotatoEnv(gym.Env):
                 "wave": self.default_wave,
                 "character_id": self.default_character_id,
                 "weapon_id": self.default_weapon_id,
+                "zone": self.default_zone,
                 "reward_config": reward_config,
                 "startup_timeout": self.startup_timeout,
+                "startup_delay": self.startup_delay,
                 "step_timeout": self.step_timeout,
+                "fast_simulation": self.fast_simulation,
                 "extra_godot_args": self.extra_godot_args,
             },
         )
@@ -166,7 +177,7 @@ class BrotatoEnv(gym.Env):
     def _ensure_connected(self) -> None:
         if self._sock is not None:
             return
-        if self.launch_godot:
+        if self.launch_godot and (self._proc is None or self._proc.poll() is not None):
             self._launch_godot_process()
         self._connect_socket()
 
@@ -177,6 +188,10 @@ class BrotatoEnv(gym.Env):
         cmd = [self.godot_exe, "--path", self.project_dir]
         if self.render_mode != "human":
             cmd.extend(["--no-window", "--audio-driver", "Dummy"])
+            if self.fast_simulation:
+                # Brotato cooldowns depend on the physics rate. Advance the
+                # idle timers and physics together at the stock 60 Hz timestep.
+                cmd.extend(["--fixed-fps", "60"])
         cmd.extend(self.extra_godot_args)
         cmd.extend(
             [
@@ -190,6 +205,8 @@ class BrotatoEnv(gym.Env):
         stdout_target = subprocess.DEVNULL if self.render_mode != "human" else None
         stderr_target = subprocess.DEVNULL if self.render_mode != "human" else None
 
+        if self.startup_delay:
+            time.sleep(self.startup_delay)
         self._proc = subprocess.Popen(
             cmd,
             stdout=stdout_target,
@@ -200,22 +217,25 @@ class BrotatoEnv(gym.Env):
         deadline = time.monotonic() + self.startup_timeout
         last_err: Exception | None = None
 
-        while time.monotonic() < deadline:
+        while (remaining := deadline - time.monotonic()) > 0:
             if self._proc is not None and self._proc.poll() is not None:
                 raise RuntimeError(
                     f"Godot process exited early with return code {self._proc.returncode}"
                 )
             try:
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.settimeout(2.0)
-                s.connect((self.host, self.port))
-                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                s.settimeout(self.step_timeout)
-                self._sock = s
-                return
+                s = socket.create_connection((self.host, self.port), timeout=min(2.0, remaining))
             except OSError as exc:
                 last_err = exc
-                time.sleep(0.1)
+                time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+                continue
+            try:
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                s.settimeout(self.step_timeout)
+            except OSError:
+                s.close()
+                raise
+            self._sock = s
+            return
 
         raise TimeoutError(
             f"Could not connect to Godot TCP bridge at {self.host}:{self.port} "
@@ -231,6 +251,22 @@ class BrotatoEnv(gym.Env):
         payload = recv_frame(self._sock)
         return decode_state(payload, self.protocol)
 
+    def _reset_choice(self, name: str, value: Any) -> Any:
+        if isinstance(value, (list, tuple)):
+            if not value:
+                raise ValueError(f"{name} must have at least one choice")
+            return value[int(self.np_random.integers(len(value)))]
+        return value
+
+    def _exchange_reset(self, frame: bytes) -> StatePacket:
+        assert self._sock is not None
+        self._sock.settimeout(max(self.startup_timeout, self.step_timeout))
+        try:
+            send_frame(self._sock, frame)
+            return self._recv_packet()
+        finally:
+            self._sock.settimeout(self.step_timeout)
+
     def reset(
         self,
         *,
@@ -241,9 +277,12 @@ class BrotatoEnv(gym.Env):
         opts = options or {}
 
         ep_seed = int(seed) if seed is not None else int(self.np_random.integers(0, 2**31 - 1))
-        wave = int(opts.get("wave", self.default_wave))
-        character_id = str(opts.get("character_id", self.default_character_id))
-        weapon_id = str(opts.get("weapon_id", self.default_weapon_id))
+        wave = int(self._reset_choice("wave", opts.get("wave", self.default_wave)))
+        character_id = str(
+            self._reset_choice("character_id", opts.get("character_id", self.default_character_id))
+        )
+        weapon_id = str(self._reset_choice("weapon_id", opts.get("weapon_id", self.default_weapon_id)))
+        zone = str(self._reset_choice("zone", opts.get("zone", self.default_zone)))
         frame_skip = int(opts.get("frame_skip", self.frame_skip))
 
         self._ep_materials = 0.0
@@ -251,7 +290,6 @@ class BrotatoEnv(gym.Env):
         self._ep_kills = 0.0
         self._ep_steps = 0
 
-        self._ensure_connected()
         frame = encode_reset(
             self.protocol,
             seed=ep_seed,
@@ -259,25 +297,26 @@ class BrotatoEnv(gym.Env):
             frame_skip=frame_skip,
             character_id=character_id,
             weapon_id=weapon_id,
+            zone=zone,
         )
 
+        self._ensure_connected()
         try:
-            assert self._sock is not None
-            send_frame(self._sock, frame)
-            pkt = self._recv_packet()
-        except (OSError, ConnectionError):
+            pkt = self._exchange_reset(frame)
+        except OSError:
             if not self.launch_godot:
                 raise
             # 子进程异常退出时自动拉起一次重试
             self._reconnect_after_crash()
-            assert self._sock is not None
-            send_frame(self._sock, frame)
-            pkt = self._recv_packet()
+            pkt = self._exchange_reset(frame)
 
         info = {
             "tick": pkt.tick,
             "counts": pkt.counts,
             "wave": wave,
+            "character_id": character_id,
+            "weapon_id": weapon_id,
+            "zone": zone,
         }
         return pkt.obs, info
 
@@ -327,12 +366,15 @@ class BrotatoEnv(gym.Env):
 
         if self._proc is not None:
             if self._proc.poll() is None:
-                self._proc.terminate()
                 try:
                     self._proc.wait(timeout=3.0)
                 except subprocess.TimeoutExpired:
-                    self._proc.kill()
-                    self._proc.wait(timeout=3.0)
+                    self._proc.terminate()
+                    try:
+                        self._proc.wait(timeout=3.0)
+                    except subprocess.TimeoutExpired:
+                        self._proc.kill()
+                        self._proc.wait(timeout=3.0)
             self._proc = None
 
     def close(self) -> None:

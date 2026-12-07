@@ -27,6 +27,7 @@ def make_env_fn(
     env_cfg: dict[str, Any],
     reward_cfg: dict[str, Any],
     render_mode: str = "none",
+    worker_index: int = 0,
 ) -> gym.Env:
     env = BrotatoEnv(
         godot_exe=godot_exe,
@@ -36,10 +37,14 @@ def make_env_fn(
         render_mode=render_mode,
         action_mode=str(env_cfg.get("action_mode", "discrete")),
         frame_skip=int(env_cfg.get("frame_skip", 3)),
-        wave=int(env_cfg.get("wave", 1)),
-        character_id=str(env_cfg.get("character_id", "character_well_rounded")),
-        weapon_id=str(env_cfg.get("weapon_id", "weapon_smg_1")),
+        wave=env_cfg.get("wave", 1),
+        character_id=env_cfg.get("character_id", "character_well_rounded"),
+        weapon_id=env_cfg.get("weapon_id", "weapon_smg_1"),
+        zone=env_cfg.get("zone", 0),
         reward_config=reward_cfg,
+        startup_timeout=float(env_cfg.get("startup_timeout", 60.0)),
+        startup_delay=worker_index * float(env_cfg.get("worker_startup_delay", 0.0)),
+        fast_simulation=bool(env_cfg.get("fast_simulation", True)),
     )
     return gym.wrappers.RecordEpisodeStatistics(env)
 
@@ -205,6 +210,7 @@ def train(args: argparse.Namespace) -> None:
             env_cfg,
             reward_cfg,
             "human" if (args.render_first and i == 0) else "none",
+            worker_index=i,
         )
         for i in range(num_envs)
     ]
