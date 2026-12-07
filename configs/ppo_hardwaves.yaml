@@ -1,0 +1,53 @@
+seed: 42
+exp_name: "neurotato_crash_hardwaves_smg"
+
+env:
+  action_mode: "discrete"
+  frame_skip: 3
+  wave: [5, 7, 8, 8, 10, 10]
+  zone: 0
+  character_id: "character_well_rounded"
+  weapon_id: "weapon_smg_1"
+  scaled_loadout: true
+  base_port: 5100
+  num_envs: 4
+  startup_timeout: 60.0
+  worker_startup_delay: 0.5
+  fast_simulation: true
+
+reward:
+  alive_step: 0.01
+  damage_ratio_penalty: 2.5
+  damage_flat_penalty: 0.05
+  heal_ratio_reward: 0.35
+  material_reward: 0.12
+  xp_reward: 0.02
+  kill_reward: 0.08
+  death_penalty: 5.0
+  wave_clear_reward: 3.0
+  wall_margin_norm: 0.08
+  wall_hug_penalty: 0.015
+
+model:
+  d_model: 64
+  n_heads: 4
+  attn_layers: 2
+  hidden_dim: 128
+
+ppo:
+  total_timesteps: 460000
+  learning_rate: 2.0e-4
+  anneal_lr: true
+  num_steps: 256
+  gamma: 0.99
+  gae_lambda: 0.95
+  num_minibatches: 8
+  update_epochs: 4
+  norm_adv: true
+  clip_coef: 0.2
+  clip_vloss: true
+  ent_coef: 0.006
+  vf_coef: 0.5
+  max_grad_norm: 0.5
+  target_kl: 0.03
+  save_interval_updates: 25
