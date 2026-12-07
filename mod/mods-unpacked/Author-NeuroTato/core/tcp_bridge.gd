@@ -35,12 +35,12 @@ func stop() -> void:
 		_server = null
 
 
-func is_connected() -> bool:
+func is_peer_connected() -> bool:
 	return _peer != null and _peer.get_status() == StreamPeerTCP.STATUS_CONNECTED
 
 
 func accept_blocking(timeout_ms: int = 30000) -> bool:
-	if is_connected():
+	if is_peer_connected():
 		return true
 	if _server == null:
 		return false
@@ -110,7 +110,7 @@ func send_state(
 	events: Array,
 	obs_floats: Array
 ) -> bool:
-	if not is_connected():
+	if not is_peer_connected():
 		return false
 
 	var flags := 0
@@ -171,12 +171,12 @@ func _recv_frame(timeout_ms: int) -> PoolByteArray:
 
 func _recv_exact(n_bytes: int, timeout_ms: int) -> PoolByteArray:
 	var out := PoolByteArray()
-	if not is_connected():
+	if not is_peer_connected():
 		return out
 
 	var deadline := OS.get_ticks_msec() + timeout_ms
 	while out.size() < n_bytes:
-		if not is_connected():
+		if not is_peer_connected():
 			return PoolByteArray()
 		var avail := _peer.get_available_bytes()
 		if avail > 0:

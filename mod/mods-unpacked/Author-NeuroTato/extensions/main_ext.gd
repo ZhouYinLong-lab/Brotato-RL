@@ -22,36 +22,36 @@ func _nt_find_player() -> Node2D:
 	return null
 
 
-func _on_wave_timer_timeout() -> void:
+func _on_WaveTimer_timeout() -> void:
 	if is_instance_valid(_nt_ctrl) and _nt_ctrl.is_rl_mode:
 		# 训练模式下直接截断波次，阻止弹出升级面板与商店界面
 		_nt_ctrl.notify_wave_ended()
 		return
-	._on_wave_timer_timeout()
+	._on_WaveTimer_timeout()
 
 
-func _on_player_died(player_index_or_node = null) -> void:
+func _on_player_died(p_player: Player, _args: Entity.DieArgs) -> void:
 	if is_instance_valid(_nt_ctrl) and _nt_ctrl.is_rl_mode:
 		# 训练模式下拦截死亡结算画面，直接交由 RLController 等待 RESET
 		_nt_ctrl.notify_player_died()
 		return
-	if player_index_or_node != null:
-		._on_player_died(player_index_or_node)
-	else:
-		._on_player_died()
+	._on_player_died(p_player, _args)
 
 
-func _on_enemy_died(enemy, args = null) -> void:
+func _on_enemy_died(enemy: Enemy, args: Entity.DieArgs) -> void:
 	if is_instance_valid(_nt_ctrl):
 		_nt_ctrl.record_kill(1.0)
-	if args != null:
-		._on_enemy_died(enemy, args)
-	else:
-		._on_enemy_died(enemy)
+	._on_enemy_died(enemy, args)
 
 
-func _on_gold_picked_up(gold) -> void:
-	if is_instance_valid(_nt_ctrl):
-		var val := float(gold.value) if is_instance_valid(gold) and "value" in gold else 1.0
-		_nt_ctrl.record_materials(val)
-	._on_gold_picked_up(gold)
+func on_gold_picked_up(gold: Node, player_index: int) -> void:
+	var rd = get_node_or_null("/root/RunData")
+	var gold_before := -1.0
+	if is_instance_valid(rd) and "players_data" in rd and player_index >= 0 and player_index < rd.players_data.size():
+		gold_before = float(rd.players_data[player_index].gold)
+	.on_gold_picked_up(gold, player_index)
+	if is_instance_valid(_nt_ctrl) and gold_before >= 0.0:
+		var gold_after := float(rd.players_data[player_index].gold)
+		var gained := max(0.0, gold_after - gold_before)
+		if gained > 0.0:
+			_nt_ctrl.record_materials(gained)

@@ -20,9 +20,10 @@ func _ready() -> void:
 func _install_script_extensions() -> void:
 	# 挂载战斗主循环扩展（拦截波次结算、死亡与快速重置）
 	ModLoaderMod.install_script_extension(_extensions_dir_path.plus_file("main_ext.gd"))
-	# 挂载玩家移动输入扩展（根据你解包的版本，若移动输入独立在 player_movement_behavior.gd，
-	# 将下面路径及 player_ext.gd 顶部的 extends 路径同步改过去即可）
+	# 挂载玩家受击/回血统计扩展
 	ModLoaderMod.install_script_extension(_extensions_dir_path.plus_file("player_ext.gd"))
+	# 挂载玩家移动输入扩展（Brotato 1.1+ 移动方向读取在 player_movement_behavior.gd）
+	ModLoaderMod.install_script_extension(_extensions_dir_path.plus_file("player_movement_behavior_ext.gd"))
 	print("[NeuroTato] Script extensions installed.")
 
 

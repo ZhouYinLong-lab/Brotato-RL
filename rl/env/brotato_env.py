@@ -10,6 +10,7 @@ from typing import Any
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
+from gymnasium.envs.registration import EnvSpec
 
 from rl.env.reward import RewardConfig, RewardShaper
 from rl.protocol import (
@@ -55,7 +56,7 @@ class BrotatoEnv(gym.Env):
         extra_godot_args: list[str] | None = None,
     ) -> None:
         super().__init__()
-        self.spec = protocol_spec or ProtocolSpec.load()
+        self.protocol = protocol_spec or ProtocolSpec.load()
         self.godot_exe = str(godot_exe) if godot_exe is not None else None
         self.project_dir = str(project_dir) if project_dir is not None else None
         self.host = host
@@ -70,15 +71,37 @@ class BrotatoEnv(gym.Env):
         self.startup_timeout = float(startup_timeout)
         self.step_timeout = float(step_timeout)
         self.extra_godot_args = list(extra_godot_args or [])
+        self.spec = EnvSpec(
+            id="NeuroTato/Brotato-v0",
+            entry_point="rl.env.brotato_env:BrotatoEnv",
+            nondeterministic=True,
+            kwargs={
+                "godot_exe": self.godot_exe,
+                "project_dir": self.project_dir,
+                "host": self.host,
+                "port": None if self.launch_godot else self.port,
+                "launch_godot": self.launch_godot,
+                "render_mode": self.render_mode,
+                "action_mode": self.action_mode,
+                "frame_skip": self.frame_skip,
+                "wave": self.default_wave,
+                "character_id": self.default_character_id,
+                "weapon_id": self.default_weapon_id,
+                "reward_config": reward_config,
+                "startup_timeout": self.startup_timeout,
+                "step_timeout": self.step_timeout,
+                "extra_godot_args": self.extra_godot_args,
+            },
+        )
 
         if isinstance(reward_config, dict):
             rcfg = RewardConfig.from_dict(reward_config)
         else:
             rcfg = reward_config
-        self.reward_shaper = RewardShaper(self.spec, rcfg)
+        self.reward_shaper = RewardShaper(self.protocol, rcfg)
 
         if self.action_mode == "discrete":
-            self.action_space = spaces.Discrete(self.spec.num_discrete_actions)
+            self.action_space = spaces.Discrete(self.protocol.num_discrete_actions)
         elif self.action_mode == "continuous":
             self.action_space = spaces.Box(
                 low=-1.0, high=1.0, shape=(2,), dtype=np.float32
@@ -89,43 +112,43 @@ class BrotatoEnv(gym.Env):
         self.observation_space = spaces.Dict(
             {
                 "player": spaces.Box(
-                    low=-10.0, high=25.0, shape=(self.spec.player_dim,), dtype=np.float32
+                    low=-10.0, high=25.0, shape=(self.protocol.player_dim,), dtype=np.float32
                 ),
                 "enemies": spaces.Box(
                     low=-10.0,
                     high=10.0,
-                    shape=(self.spec.max_enemies, self.spec.enemy_dim),
+                    shape=(self.protocol.max_enemies, self.protocol.enemy_dim),
                     dtype=np.float32,
                 ),
                 "enemies_mask": spaces.Box(
-                    low=0.0, high=1.0, shape=(self.spec.max_enemies,), dtype=np.float32
+                    low=0.0, high=1.0, shape=(self.protocol.max_enemies,), dtype=np.float32
                 ),
                 "projectiles": spaces.Box(
                     low=-10.0,
                     high=10.0,
-                    shape=(self.spec.max_projectiles, self.spec.projectile_dim),
+                    shape=(self.protocol.max_projectiles, self.protocol.projectile_dim),
                     dtype=np.float32,
                 ),
                 "projectiles_mask": spaces.Box(
-                    low=0.0, high=1.0, shape=(self.spec.max_projectiles,), dtype=np.float32
+                    low=0.0, high=1.0, shape=(self.protocol.max_projectiles,), dtype=np.float32
                 ),
                 "spawns": spaces.Box(
                     low=-10.0,
                     high=10.0,
-                    shape=(self.spec.max_spawns, self.spec.spawn_dim),
+                    shape=(self.protocol.max_spawns, self.protocol.spawn_dim),
                     dtype=np.float32,
                 ),
                 "spawns_mask": spaces.Box(
-                    low=0.0, high=1.0, shape=(self.spec.max_spawns,), dtype=np.float32
+                    low=0.0, high=1.0, shape=(self.protocol.max_spawns,), dtype=np.float32
                 ),
                 "pickups": spaces.Box(
                     low=-10.0,
                     high=10.0,
-                    shape=(self.spec.max_pickups, self.spec.pickup_dim),
+                    shape=(self.protocol.max_pickups, self.protocol.pickup_dim),
                     dtype=np.float32,
                 ),
                 "pickups_mask": spaces.Box(
-                    low=0.0, high=1.0, shape=(self.spec.max_pickups,), dtype=np.float32
+                    low=0.0, high=1.0, shape=(self.protocol.max_pickups,), dtype=np.float32
                 ),
             }
         )
@@ -206,7 +229,7 @@ class BrotatoEnv(gym.Env):
     def _recv_packet(self) -> StatePacket:
         assert self._sock is not None
         payload = recv_frame(self._sock)
-        return decode_state(payload, self.spec)
+        return decode_state(payload, self.protocol)
 
     def reset(
         self,
@@ -230,7 +253,7 @@ class BrotatoEnv(gym.Env):
 
         self._ensure_connected()
         frame = encode_reset(
-            self.spec,
+            self.protocol,
             seed=ep_seed,
             wave=wave,
             frame_skip=frame_skip,
@@ -264,10 +287,10 @@ class BrotatoEnv(gym.Env):
         assert self._sock is not None, "Call reset() before step()"
 
         if self.action_mode == "discrete":
-            frame = encode_step_discrete(self.spec, int(action))
+            frame = encode_step_discrete(self.protocol, int(action))
         else:
             arr = np.asarray(action, dtype=np.float32).reshape(-1)
-            frame = encode_step_continuous(self.spec, float(arr[0]), float(arr[1]))
+            frame = encode_step_continuous(self.protocol, float(arr[0]), float(arr[1]))
 
         send_frame(self._sock, frame)
         pkt = self._recv_packet()
@@ -293,7 +316,7 @@ class BrotatoEnv(gym.Env):
     def _shutdown_connection(self) -> None:
         if self._sock is not None:
             try:
-                send_frame(self._sock, encode_close(self.spec))
+                send_frame(self._sock, encode_close(self.protocol))
             except OSError:
                 pass
             try:

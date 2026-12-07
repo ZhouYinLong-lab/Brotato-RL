@@ -2,8 +2,8 @@
   "name": "NeuroTato",
   "namespace": "Author",
   "version_number": "0.1.0",
-  "description_short": "Reinforcement learning combat autopilot and RL training bridge for Brotato.",
-  "website_url": "https://github.com/Author/NeuroTato",
+  "description": "Reinforcement learning combat autopilot and RL training bridge for Brotato.",
+  "website_url": "https://github.com/ZhouYinLong-lab/Brotato-RL",
   "dependencies": [],
   "extra": {
     "godot": {

@@ -19,7 +19,7 @@ var frame_skip := 3
 
 var current_action_vec := Vector2.ZERO
 
-var _phase := Phase.IDLE
+var _phase: int = Phase.IDLE
 var _bridge = null
 var _extractor = null
 var _inference = null  # 第 5 轮加载 gd_inference.gd
@@ -137,7 +137,7 @@ func notify_wave_ended() -> void:
 # === 锁步训练核心循环 ===
 
 func _step_rl_mode() -> void:
-	if not _bridge.is_connected():
+	if not _bridge.is_peer_connected():
 		if not _bridge.accept_blocking(500):
 			return
 
@@ -208,7 +208,11 @@ func _send_current_state() -> void:
 
 
 func _apply_reset(cmd: Dictionary) -> void:
-	seed(int(cmd.get("seed", 0)))
+	var ep_seed := int(cmd.get("seed", 0))
+	seed(ep_seed)
+	var utils_node = get_node_or_null("/root/Utils")
+	if is_instance_valid(utils_node) and utils_node.has_method("set_rng_seed"):
+		utils_node.set_rng_seed(ep_seed)
 	current_action_vec = Vector2.ZERO
 	_terminated = false
 	_truncated = false
@@ -230,25 +234,30 @@ func _apply_reset(cmd: Dictionary) -> void:
 
 
 func _configure_run_data(wave: int, character_id: String, weapon_id: String) -> void:
-	# 重置 RunData 并注入固定角色、武器与目标波次（绕过主菜单和选人界面）
-	# 解包后对照 singletons/run_data.gd 确认 reset_run / add_character / add_weapon 签名
 	var rd = get_node_or_null("/root/RunData")
 	if not is_instance_valid(rd):
 		return
+	if "current_zone" in rd:
+		rd.current_zone = 0
 	if rd.has_method("reset"):
-		rd.reset(true)
+		rd.reset(false)
 	elif rd.has_method("reset_run"):
 		rd.reset_run()
 
 	var is_svc = get_node_or_null("/root/ItemService")
-	if is_instance_valid(is_svc) and is_svc.has_method("get_element"):
-		var char_data = is_svc.get_element(is_svc.characters, character_id)
+	if is_instance_valid(is_svc):
+		var char_data = null
+		var weap_data = null
+		if is_svc.has_method("get_element_safe"):
+			char_data = is_svc.get_element_safe(is_svc.characters, character_id)
+			weap_data = is_svc.get_element_safe(is_svc.weapons, weapon_id)
 		if char_data != null and rd.has_method("add_character"):
-			rd.add_character(char_data)
-		var weap_data = is_svc.get_element(is_svc.weapons, weapon_id)
+			rd.add_character(char_data, 0)
 		if weap_data != null and rd.has_method("add_weapon"):
-			rd.add_weapon(weap_data)
+			rd.add_weapon(weap_data, 0, true)
 
+	if rd.has_method("add_starting_items_and_weapons"):
+		rd.add_starting_items_and_weapons()
 	if "current_wave" in rd:
 		rd.current_wave = max(1, wave)
 

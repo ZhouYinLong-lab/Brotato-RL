@@ -60,7 +60,7 @@ func extract(main_node: Node, player_node: Node2D) -> Dictionary:
 		if "max_health" in cs:
 			max_hp = max(1.0, float(cs.max_health))
 
-	var move_speed := _read_float(player_node, ["speed", "current_speed"], 300.0)
+	var move_speed: float = float(player_node.get_move_speed()) if player_node.has_method("get_move_speed") else _read_float(player_node, ["speed", "current_speed"], 300.0)
 	var wave_ratio := _read_wave_time_ratio(main_node)
 	var materials := _read_materials()
 	var xp_ratio := _read_xp_ratio()
@@ -186,7 +186,10 @@ func _get_enemies(main_node: Node) -> Array:
 
 
 func _get_enemy_projectiles(main_node: Node) -> Array:
-	var container = main_node.get("_enemy_projectiles_container")
+	var container = main_node.get("_enemy_projectiles")
+	if is_instance_valid(container):
+		return container.get_children()
+	container = main_node.get("_enemy_projectiles_container")
 	if is_instance_valid(container):
 		return container.get_children()
 	var fallback = main_node.get_node_or_null("EnemyProjectiles")
@@ -209,7 +212,7 @@ func _get_spawn_warnings(main_node: Node) -> Array:
 
 func _get_pickups(main_node: Node) -> Array:
 	var out := []
-	for prop in ["_golds", "_consumables", "_items"]:
+	for prop in ["_active_golds", "_golds", "_consumables", "_items"]:
 		var val = main_node.get(prop)
 		if val is Array:
 			out += val
@@ -255,7 +258,13 @@ func _read_xp_ratio() -> float:
 	if tree == null:
 		return 0.0
 	var rd = tree.get_root().get_node_or_null("RunData")
-	if is_instance_valid(rd) and rd.has_method("get_next_level_xp"):
+	if is_instance_valid(rd) and rd.has_method("get_next_level_xp_needed"):
+		var cur_xp := 0.0
+		if "players_data" in rd and rd.players_data.size() > 0 and "current_xp" in rd.players_data[0]:
+			cur_xp = float(rd.players_data[0].current_xp)
+		var need := max(1.0, float(rd.get_next_level_xp_needed(0)))
+		return cur_xp / need
+	elif is_instance_valid(rd) and rd.has_method("get_next_level_xp"):
 		var cur_xp := 0.0
 		if "current_xp" in rd:
 			cur_xp = float(rd.current_xp)
