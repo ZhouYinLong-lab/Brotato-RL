@@ -54,11 +54,9 @@ func extract(main_node: Node, player_node: Node2D) -> Dictionary:
 	var hp := _read_float(player_node, ["current_stats_hp", "hp", "current_hp"], 10.0)
 	var max_hp := max(1.0, _read_float(player_node, ["max_hp", "base_max_hp"], hp))
 	if "current_stats" in player_node and player_node.current_stats != null:
-		var cs = player_node.current_stats
-		if "health" in cs:
-			hp = float(cs.health)
-		if "max_health" in cs:
-			max_hp = max(1.0, float(cs.max_health))
+		hp = float(player_node.current_stats.health)
+	if "max_stats" in player_node and player_node.max_stats != null:
+		max_hp = max(1.0, float(player_node.max_stats.health))
 
 	var move_speed: float = float(player_node.get_move_speed()) if player_node.has_method("get_move_speed") else _read_float(player_node, ["speed", "current_speed"], 300.0)
 	var wave_ratio := _read_wave_time_ratio(main_node)
@@ -277,7 +275,9 @@ func _read_xp_ratio() -> float:
 
 
 func _read_velocity(node: Node2D) -> Vector2:
-	for prop in ["_current_movement", "velocity", "_velocity", "linear_velocity"]:
+	if node is Unit and node.mode == RigidBody2D.MODE_KINEMATIC:
+		return node._integrate_forces_velocity
+	for prop in ["velocity", "_velocity", "linear_velocity"]:
 		if prop in node:
 			var v = node.get(prop)
 			if v is Vector2:
@@ -287,9 +287,8 @@ func _read_velocity(node: Node2D) -> Vector2:
 
 func _read_enemy_hp_ratio(enemy: Node2D) -> float:
 	if "current_stats" in enemy and enemy.current_stats != null:
-		var cs = enemy.current_stats
-		var h := float(cs.health) if "health" in cs else 1.0
-		var mh := max(1.0, float(cs.max_health)) if "max_health" in cs else max(1.0, h)
+		var h := float(enemy.current_stats.health)
+		var mh := max(1.0, float(enemy.max_stats.health)) if "max_stats" in enemy else max(1.0, h)
 		return h / mh
 	var hp := _read_float(enemy, ["hp", "current_hp"], 1.0)
 	var mhp := max(1.0, _read_float(enemy, ["max_hp"], hp))
@@ -315,6 +314,8 @@ func _is_elite_or_boss(enemy: Node2D) -> bool:
 
 
 func _read_spawn_time_left(sp: Node2D) -> float:
+	if sp is EntityBirth:
+		return sp._current_time_before_spawn / 60.0
 	var timer = sp.get_node_or_null("Timer")
 	if is_instance_valid(timer) and timer is Timer:
 		return timer.time_left

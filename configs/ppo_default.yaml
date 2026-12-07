@@ -1,17 +1,17 @@
 seed: 42
-exp_name: "neurotato_wave1_smg"
+exp_name: "neurotato_crash_multiwave_smg"
 
 env:
   action_mode: "discrete"
   frame_skip: 3
-  # Any of the next four settings can be a list sampled independently per reset.
-  # Example wave pool: [1, 2, 3]. Reset options can override any setting.
-  wave: 1
+  # Wave, character, weapon, and zone can each be sampled from a list per reset.
+  wave: [3, 5, 7, 8, 10]
   character_id: "character_well_rounded"
   weapon_id: "weapon_smg_1"
   # 0 = Crash Zone. The other IDs are 1 (abyssal_terrors) and 2 (primal_dread).
   # DLC names are accepted when the game reports the DLC available.
   zone: 0
+  scaled_loadout: true     # Grant extra weapons and modest HP/speed on later waves.
   base_port: 5100
   num_envs: 8
   startup_timeout: 60.0

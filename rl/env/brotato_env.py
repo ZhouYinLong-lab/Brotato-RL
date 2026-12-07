@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import atexit
+import os
 import socket
 import subprocess
 import time
@@ -56,6 +57,7 @@ class BrotatoEnv(gym.Env):
         startup_delay: float = 0.0,
         step_timeout: float = 30.0,
         fast_simulation: bool = True,
+        scaled_loadout: bool = False,
         extra_godot_args: list[str] | None = None,
     ) -> None:
         super().__init__()
@@ -78,6 +80,7 @@ class BrotatoEnv(gym.Env):
             raise ValueError("startup_delay must be nonnegative")
         self.step_timeout = float(step_timeout)
         self.fast_simulation = fast_simulation
+        self.scaled_loadout = scaled_loadout
         self.extra_godot_args = list(extra_godot_args or [])
         self.spec = EnvSpec(
             id="NeuroTato/Brotato-v0",
@@ -101,6 +104,7 @@ class BrotatoEnv(gym.Env):
                 "startup_delay": self.startup_delay,
                 "step_timeout": self.step_timeout,
                 "fast_simulation": self.fast_simulation,
+                "scaled_loadout": self.scaled_loadout,
                 "extra_godot_args": self.extra_godot_args,
             },
         )
@@ -201,17 +205,25 @@ class BrotatoEnv(gym.Env):
                 f"--frame-skip={self.frame_skip}",
             ]
         )
+        if self.scaled_loadout:
+            cmd.append("--rl-scaled-loadout")
 
         stdout_target = subprocess.DEVNULL if self.render_mode != "human" else None
         stderr_target = subprocess.DEVNULL if self.render_mode != "human" else None
 
         if self.startup_delay:
             time.sleep(self.startup_delay)
-        self._proc = subprocess.Popen(
-            cmd,
-            stdout=stdout_target,
-            stderr=stderr_target,
-        )
+        popen_kwargs: dict[str, Any] = {
+            "stdout": stdout_target,
+            "stderr": stderr_target,
+        }
+        if os.name == "nt" and self.render_mode == "human":
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 1  # SW_SHOWNORMAL: 防止从隐藏终端拉起时窗口被继承为隐藏状态
+            popen_kwargs["startupinfo"] = si
+
+        self._proc = subprocess.Popen(cmd, **popen_kwargs)
 
     def _connect_socket(self) -> None:
         deadline = time.monotonic() + self.startup_timeout

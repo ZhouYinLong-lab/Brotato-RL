@@ -20,6 +20,7 @@ var frame_skip := 3
 var current_action_vec := Vector2.ZERO
 
 var _phase: int = Phase.IDLE
+var _scale_loadout := false
 var _bridge = null
 var _extractor = null
 var _inference = null  # 第 5 轮加载 gd_inference.gd
@@ -240,6 +241,8 @@ func _apply_reset(cmd: Dictionary) -> void:
 	RunData.add_weapon(weap_data, 0, true)
 	RunData.add_starting_items_and_weapons()
 	RunData.current_wave = max(1, int(cmd["wave"]))
+	if _scale_loadout and RunData.current_wave > 1:
+		_apply_wave_loadout(weap_data, RunData.current_wave)
 	ZoneService.current_zone = zone_data.duplicate()
 
 	get_tree().paused = false
@@ -247,6 +250,23 @@ func _apply_reset(cmd: Dictionary) -> void:
 	var err := get_tree().change_scene("res://main.tscn")
 	if err != OK:
 		_reject_reset("Could not load main.tscn (error %d)." % err)
+
+
+func _apply_wave_loadout(weapon: WeaponData, wave: int) -> void:
+	var target_slots := int(min(6, wave))
+	var extra_slots := target_slots - RunData.get_player_weapons_ref(0).size()
+	var upgraded_slots := int(max(0, wave - 5) / 2.0)
+	var upgrade: WeaponData = weapon.upgrades_into
+	var max_tier: int = RunData.get_player_effect(Keys.max_weapon_tier_hash, 0)
+	for i in range(extra_slots):
+		var extra_weapon := weapon
+		if i < upgraded_slots and upgrade != null and upgrade.tier <= max_tier:
+			extra_weapon = upgrade
+		if not RunData.has_weapon_slot_available(extra_weapon, 0):
+			break
+		RunData.add_weapon(extra_weapon, 0)
+	RunData.add_stat(Keys.stat_max_hp_hash, int(min(15, wave - 1)), 0)
+	RunData.add_stat(Keys.stat_speed_hash, int(min(10, wave - 1)), 0)
 
 
 func _resolve_zone(zone_id: String) -> ZoneData:
@@ -297,6 +317,8 @@ func _parse_cmdline_args() -> void:
 	for arg in OS.get_cmdline_args():
 		if arg == "--rl-mode":
 			is_rl_mode = true
+		elif arg == "--rl-scaled-loadout":
+			_scale_loadout = true
 		elif arg.begins_with("--port="):
 			listen_port = int(arg.substr("--port=".length()))
 		elif arg.begins_with("--frame-skip="):
