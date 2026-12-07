@@ -1,0 +1,41 @@
+# === 原版解包与游戏资产（严禁提交） ===
+brotato_src/
+game/
+*.pck
+*.exe
+*.dll
+*.so
+*.dylib
+.import/
+.godot/
+
+# === 训练产物与权重 ===
+runs/
+logs/
+checkpoints/
+wandb/
+*.pt
+*.pth
+*.onnx
+mod/mods-unpacked/*/weights/*.bin
+!mod/mods-unpacked/*/weights/.gitkeep
+dist/
+*.zip
+
+# === Python ===
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+
+# === IDE 与系统 ===
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

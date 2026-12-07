@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neurotato"
+version = "0.1.0"
+description = "Lockstep RL training framework and zero-dependency Godot Mod for Brotato"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26.0",
+    "gymnasium>=0.29.1",
+    "torch>=2.1.0",
+    "pyyaml>=6.0.1",
+    "tensorboard>=2.15.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.4.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["rl*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

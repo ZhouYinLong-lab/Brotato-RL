@@ -1,0 +1,92 @@
+{
+  "protocol_version": 1,
+  "default_host": "127.0.0.1",
+  "default_port": 5001,
+  "default_frame_skip": 3,
+  "opcodes": {
+    "RESET": 1,
+    "STEP": 2,
+    "CLOSE": 3,
+    "STATE": 10
+  },
+  "action": {
+    "mode_discrete": 0,
+    "mode_continuous": 1,
+    "num_discrete_actions": 9
+  },
+  "limits": {
+    "max_enemies": 32,
+    "max_projectiles": 32,
+    "max_spawns": 16,
+    "max_pickups": 16
+  },
+  "dims": {
+    "player": 15,
+    "enemy": 7,
+    "projectile": 4,
+    "spawn": 3,
+    "pickup": 3,
+    "step_events": 6
+  },
+  "normalization": {
+    "pos_scale": 1200.0,
+    "vel_scale": 500.0,
+    "hp_scale": 100.0,
+    "speed_scale": 500.0,
+    "radius_scale": 100.0,
+    "materials_scale": 200.0,
+    "spawn_time_scale": 2.0
+  },
+  "fields": {
+    "player": [
+      "pos_x_norm",
+      "pos_y_norm",
+      "vel_x_norm",
+      "vel_y_norm",
+      "hp_ratio",
+      "hp_norm",
+      "max_hp_norm",
+      "speed_norm",
+      "wave_time_left_ratio",
+      "dist_left_norm",
+      "dist_right_norm",
+      "dist_top_norm",
+      "dist_bottom_norm",
+      "materials_norm",
+      "xp_ratio"
+    ],
+    "enemy": [
+      "dx_norm",
+      "dy_norm",
+      "vx_norm",
+      "vy_norm",
+      "hp_ratio",
+      "radius_norm",
+      "is_elite"
+    ],
+    "projectile": [
+      "dx_norm",
+      "dy_norm",
+      "vx_norm",
+      "vy_norm"
+    ],
+    "spawn": [
+      "dx_norm",
+      "dy_norm",
+      "time_left_norm"
+    ],
+    "pickup": [
+      "dx_norm",
+      "dy_norm",
+      "pickup_type"
+    ],
+    "step_events": [
+      "damage_taken",
+      "healed",
+      "materials_gained",
+      "xp_gained",
+      "enemies_killed",
+      "wave_cleared"
+    ]
+  }
+}
