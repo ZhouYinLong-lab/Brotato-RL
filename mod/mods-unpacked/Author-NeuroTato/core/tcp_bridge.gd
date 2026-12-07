@@ -7,6 +7,8 @@ const OPCODE_STEP := 2
 const OPCODE_CLOSE := 3
 const OPCODE_STATE := 10
 const OPCODE_RESET_ERROR := 11
+const OPCODE_SHOP_STATE := 12
+const OPCODE_SHOP_ACTION := 13
 
 const FLAG_TERMINATED := 1 << 0
 const FLAG_TRUNCATED := 1 << 1
@@ -80,6 +82,12 @@ func recv_command(timeout_ms: int = 30000) -> Dictionary:
 		var character_id := buf.get_utf8_string(char_len) if char_len > 0 else ""
 		var weapon_id := buf.get_utf8_string(weapon_len) if weapon_len > 0 else ""
 		var zone_len := buf.get_available_bytes()
+		var multi_wave := false
+		if zone_len >= 2 and payload[payload.size() - 2] == 0:
+			if payload[payload.size() - 1] != 1:
+				return {"ok": false}
+			multi_wave = true
+			zone_len -= 2
 		var zone := buf.get_utf8_string(zone_len) if zone_len > 0 else "0"
 		return {
 			"ok": true,
@@ -90,8 +98,11 @@ func recv_command(timeout_ms: int = 30000) -> Dictionary:
 			"character_id": character_id,
 			"weapon_id": weapon_id,
 			"zone": zone,
+			"multi_wave": multi_wave,
 		}
 	elif opcode == OPCODE_STEP:
+		if buf.get_available_bytes() != 13:
+			return {"ok": false}
 		var action_mode := buf.get_u8()
 		var action_id := buf.get_32()
 		var move_x := buf.get_float()
@@ -105,6 +116,10 @@ func recv_command(timeout_ms: int = 30000) -> Dictionary:
 		}
 	elif opcode == OPCODE_CLOSE:
 		return {"ok": true, "opcode": OPCODE_CLOSE}
+	elif opcode == OPCODE_SHOP_ACTION:
+		if buf.get_available_bytes() != 3 or buf.get_u8() != PROTOCOL_VERSION:
+			return {"ok": false}
+		return {"ok": true, "opcode": opcode, "action": buf.get_u8(), "slot": buf.get_u8()}
 
 	push_error("[NeuroTato] Unknown opcode: %d" % opcode)
 	return {"ok": false}
@@ -115,6 +130,16 @@ func send_reset_error(message: String) -> bool:
 	var buf := StreamPeerBuffer.new()
 	buf.put_u32(data.size() + 1)
 	buf.put_u8(OPCODE_RESET_ERROR)
+	buf.put_data(data)
+	return _peer.put_data(buf.data_array) == OK
+
+
+func send_shop_state(state: Dictionary) -> bool:
+	var data := JSON.print(state).to_utf8()
+	var buf := StreamPeerBuffer.new()
+	buf.put_u32(data.size() + 2)
+	buf.put_u8(OPCODE_SHOP_STATE)
+	buf.put_u8(PROTOCOL_VERSION)
 	buf.put_data(data)
 	return _peer.put_data(buf.data_array) == OK
 

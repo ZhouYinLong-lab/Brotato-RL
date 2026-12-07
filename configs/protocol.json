@@ -8,7 +8,9 @@
     "STEP": 2,
     "CLOSE": 3,
     "STATE": 10,
-    "RESET_ERROR": 11
+    "RESET_ERROR": 11,
+    "SHOP_STATE": 12,
+    "SHOP_ACTION": 13
   },
   "action": {
     "mode_discrete": 0,

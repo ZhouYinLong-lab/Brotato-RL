@@ -33,6 +33,9 @@ python -m rl.protocol
 python -m rl.models.entity_attention
 python -m rl.models.student_mlp
 
+# 实机验收：波次 1 → 升级/商店 → 波次 2 → 升级/商店 → 波次 3，再跑单波模式
+python tests/test_multi_wave.py --godot-exe "D:\path\to\Godot_v3.6.3-stable_win64.exe" --project-dir "D:\path\to\brotato_src"
+
 # 单进程 Gymnasium 规范校验 + 3 次连续 Reset
 python tests/test_bridge.py --godot-exe "D:\path\to\Godot_v3.5.exe" --project-dir "D:\path\to\brotato_src" --check-env
 
@@ -52,6 +55,12 @@ tensorboard --logdir runs
 # 带窗口加载检查点肉眼观察 AI 走位
 python -m rl.train_ppo --godot-exe "D:\path\to\Godot_v3.5.exe" --project-dir "D:\path\to\brotato_src" --eval-checkpoint checkpoints/<run>/best.pt
 ```
+
+默认 PPO 配置从第 1 波开始完整单人对局。战斗收集的材料可以在商店购买武器和道具，所得装备和属性会带到后续波次。对局在死亡或完成第 20 波时结束。需要训练单波时将配置中的 `env.multi_wave` 设为 `false`，也可以通过 `BrotatoEnv.reset(options={"multi_wave": False})` 临时切换。
+
+Python 环境默认使用 `SynergyShopPolicy`。可用 `BrotatoEnv(multi_wave=True, shop_policy=...)` 注入其他策略，例如 `NeuralShopPolicy`。过关时的 `info["shop_decisions"]` 包含每次决策的 `(ShopState, ShopAction)`，可用 `NeuralShopPolicy.distribution(state)` 对记录的动作计算训练损失。
+
+TCP 客户端可在 RESET 可选区域字符串之后追加 `00 01` 字节来启用完整对局。非终局的清波 STATE 仍为 1,892 字节，随后发送 SHOP_STATE（操作码 12、版本号、UTF-8 JSON）。客户端用 SHOP_ACTION（操作码 13、版本号、动作号、槽位号，各占一字节）回应。以 SHOP_STATE 的 `actions` 作为合法动作列表。进入下一波后恢复接收 STATE 和发送 STEP。
 
 ### 4. 策略蒸馏、导出权重与打 Mod
 
@@ -75,6 +84,7 @@ python scripts/pack_mod.py
 
 1. 将生成的 `dist/Author-NeuroTato-v0.1.0.zip` 放入游戏的 Mod 目录（或通过 Steam 创意工坊订阅）。
 2. 正常启动《土豆兄弟》，进入战斗后按 `F8` 即可随时开关 AI 自动走位。
+3. 商店和升级默认手动操作。按 `F9` 可为已启用的 `F8` 再开启单人商店辅助，自动选择升级、处理宝箱和购置武器。手动按 Go 开始下一波。
 
 ---
 

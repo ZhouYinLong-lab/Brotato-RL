@@ -46,6 +46,7 @@ def make_env_fn(
         startup_delay=worker_index * float(env_cfg.get("worker_startup_delay", 0.0)),
         fast_simulation=bool(env_cfg.get("fast_simulation", True)),
         scaled_loadout=bool(env_cfg.get("scaled_loadout", False)),
+        multi_wave=bool(env_cfg.get("multi_wave", False)),
     )
     return gym.wrappers.RecordEpisodeStatistics(env)
 

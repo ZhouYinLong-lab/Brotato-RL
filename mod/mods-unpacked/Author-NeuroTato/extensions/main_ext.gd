@@ -26,9 +26,9 @@ func _nt_find_player() -> Node2D:
 
 func _on_WaveTimer_timeout() -> void:
 	if is_instance_valid(_nt_ctrl) and _nt_ctrl.is_rl_mode:
-		# 训练模式下直接截断波次，阻止弹出升级面板与商店界面
 		_nt_ctrl.notify_wave_ended()
-		return
+		if not _nt_ctrl.multi_wave:
+			return
 	._on_WaveTimer_timeout()
 
 

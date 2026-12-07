@@ -16,15 +16,21 @@ from gymnasium.envs.registration import EnvSpec
 from rl.env.reward import RewardConfig, RewardShaper
 from rl.protocol import (
     ProtocolSpec,
+    ShopAction,
+    ShopActionKind,
+    ShopState,
     StatePacket,
+    decode_shop_state,
     decode_state,
     encode_close,
     encode_reset,
+    encode_shop_action,
     encode_step_continuous,
     encode_step_discrete,
     recv_frame,
     send_frame,
 )
+from rl.shop import ShopPolicy, SynergyShopPolicy
 
 
 def _find_free_port(host: str = "127.0.0.1") -> int:
@@ -58,6 +64,8 @@ class BrotatoEnv(gym.Env):
         step_timeout: float = 30.0,
         fast_simulation: bool = True,
         scaled_loadout: bool = False,
+        multi_wave: bool = False,
+        shop_policy: ShopPolicy | None = None,
         extra_godot_args: list[str] | None = None,
     ) -> None:
         super().__init__()
@@ -81,6 +89,10 @@ class BrotatoEnv(gym.Env):
         self.step_timeout = float(step_timeout)
         self.fast_simulation = fast_simulation
         self.scaled_loadout = scaled_loadout
+        self.multi_wave = multi_wave
+        self.shop_policy = SynergyShopPolicy() if shop_policy is None else shop_policy
+        self._multi_wave = multi_wave
+        self._wave = 1
         self.extra_godot_args = list(extra_godot_args or [])
         self.spec = EnvSpec(
             id="NeuroTato/Brotato-v0",
@@ -105,6 +117,8 @@ class BrotatoEnv(gym.Env):
                 "step_timeout": self.step_timeout,
                 "fast_simulation": self.fast_simulation,
                 "scaled_loadout": self.scaled_loadout,
+                "multi_wave": self.multi_wave,
+                "shop_policy": shop_policy,
                 "extra_godot_args": self.extra_godot_args,
             },
         )
@@ -263,6 +277,34 @@ class BrotatoEnv(gym.Env):
         payload = recv_frame(self._sock)
         return decode_state(payload, self.protocol)
 
+    def _play_intermission(self) -> tuple[StatePacket, list[tuple[ShopState, ShopAction]]]:
+        assert self._sock is not None
+        decisions: list[tuple[ShopState, ShopAction]] = []
+        progress_actions = {
+            ShopActionKind.NEXT_WAVE,
+            ShopActionKind.CHOOSE_UPGRADE,
+            ShopActionKind.TAKE,
+            ShopActionKind.RECYCLE,
+        }
+        while True:
+            payload = recv_frame(self._sock)
+            if payload[0] != self.protocol.opcode_shop_state:
+                return decode_state(payload, self.protocol), decisions
+            state = decode_shop_state(payload, self.protocol)
+            if len(decisions) >= 256:
+                raise RuntimeError(f"Too many decisions during the wave {state.wave} intermission")
+            if len(decisions) >= 32:
+                # A learned policy may repeatedly reroll or toggle locks.
+                action = next(action for action in state.actions if action.kind in progress_actions)
+            else:
+                action = self.shop_policy.select_action(state, self.np_random)
+            if action not in state.actions:
+                raise ValueError(f"Illegal action {action} in {state.phase.name}: {state.actions}")
+            decisions.append((state, action))
+            send_frame(self._sock, encode_shop_action(self.protocol, action))
+            if action.kind == ShopActionKind.NEXT_WAVE:
+                self._wave = state.next_wave
+
     def _reset_choice(self, name: str, value: Any) -> Any:
         if isinstance(value, (list, tuple)):
             if not value:
@@ -296,6 +338,8 @@ class BrotatoEnv(gym.Env):
         weapon_id = str(self._reset_choice("weapon_id", opts.get("weapon_id", self.default_weapon_id)))
         zone = str(self._reset_choice("zone", opts.get("zone", self.default_zone)))
         frame_skip = int(opts.get("frame_skip", self.frame_skip))
+        self._multi_wave = bool(opts.get("multi_wave", self.multi_wave))
+        self._wave = wave
 
         self._ep_materials = 0.0
         self._ep_damage = 0.0
@@ -310,6 +354,7 @@ class BrotatoEnv(gym.Env):
             character_id=character_id,
             weapon_id=weapon_id,
             zone=zone,
+            multi_wave=self._multi_wave,
         )
 
         self._ensure_connected()
@@ -322,6 +367,7 @@ class BrotatoEnv(gym.Env):
             self._reconnect_after_crash()
             pkt = self._exchange_reset(frame)
 
+        self.reward_shaper.reset(pkt)
         info = {
             "tick": pkt.tick,
             "counts": pkt.counts,
@@ -346,7 +392,9 @@ class BrotatoEnv(gym.Env):
         send_frame(self._sock, frame)
         pkt = self._recv_packet()
 
-        reward, breakdown = self.reward_shaper.compute(pkt)
+        wave_cleared = pkt.events.wave_cleared > 0.5
+        won = self._multi_wave and pkt.terminated and wave_cleared
+        reward, breakdown = self.reward_shaper.compute(pkt, won=won)
         self._ep_materials += pkt.events.materials_gained
         self._ep_damage += pkt.events.damage_taken
         self._ep_kills += pkt.events.enemies_killed
@@ -355,13 +403,25 @@ class BrotatoEnv(gym.Env):
         info: dict[str, Any] = {
             "tick": pkt.tick,
             "counts": pkt.counts,
-            "wave_cleared": pkt.events.wave_cleared > 0.5,
+            "wave_cleared": wave_cleared,
             "reward_breakdown": breakdown,
             "ep_materials": self._ep_materials,
             "ep_damage": self._ep_damage,
             "ep_kills": self._ep_kills,
             "ep_steps": self._ep_steps,
         }
+        if self._multi_wave:
+            info.update(wave=self._wave, run_won=won)
+            if wave_cleared and not (pkt.terminated or pkt.truncated):
+                info["cleared_wave"] = self._wave
+                pkt, decisions = self._play_intermission()
+                self.reward_shaper.reset(pkt)
+                info.update(wave=self._wave, tick=pkt.tick, counts=pkt.counts, shop_decisions=tuple(decisions))
+                if pkt.terminated:
+                    end_reward, end_breakdown = self.reward_shaper.compute(pkt)
+                    reward += end_reward
+                    for key, amount in end_breakdown.items():
+                        breakdown[key] += amount
         return pkt.obs, reward, pkt.terminated, pkt.truncated, info
 
     def _shutdown_connection(self) -> None:

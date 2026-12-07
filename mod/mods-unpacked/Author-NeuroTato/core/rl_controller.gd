@@ -2,6 +2,8 @@ extends Node
 
 const TCPBridgeScript = preload("res://mods-unpacked/Author-NeuroTato/core/tcp_bridge.gd")
 const StateExtractorScript = preload("res://mods-unpacked/Author-NeuroTato/core/state_extractor.gd")
+const ShopAdapterScript = preload("res://mods-unpacked/Author-NeuroTato/core/shop_adapter.gd")
+const TRANSITION_TIMEOUT_MS := 25000
 
 enum Phase {
 	IDLE,
@@ -9,10 +11,13 @@ enum Phase {
 	WAIT_SCENE_READY,
 	SEND_RESET_STATE,
 	STEPPING,
+	BETWEEN_WAVES,
 }
 
 var is_rl_mode := false
 var ai_autopilot_enabled := false
+var ai_shop_assist_enabled := false
+var multi_wave := false
 
 var listen_port := 5001
 var frame_skip := 3
@@ -24,6 +29,9 @@ var _scale_loadout := false
 var _bridge = null
 var _extractor = null
 var _inference = null  # 第 5 轮加载 gd_inference.gd
+var _shop := ShopAdapterScript.new()
+var _transition_started := 0
+var _saved_disable_saving := false
 
 var _main_node: Node = null
 var _player_node: Node2D = null
@@ -70,6 +78,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if not ai_autopilot_enabled:
 				current_action_vec = Vector2.ZERO
 			print("[NeuroTato] Autopilot toggled: %s" % str(ai_autopilot_enabled))
+		elif event.scancode == KEY_F9:
+			ai_shop_assist_enabled = not ai_shop_assist_enabled
+			print("[NeuroTato] Shop assistance toggled: %s" % str(ai_shop_assist_enabled))
 
 
 func _physics_process(_delta: float) -> void:
@@ -82,7 +93,7 @@ func _physics_process(_delta: float) -> void:
 # === 外部扩展钩子（由 main_ext.gd / player_ext.gd 调用） ===
 
 func should_override_input() -> bool:
-	return is_rl_mode or ai_autopilot_enabled
+	return is_rl_mode or (ai_autopilot_enabled and _inference != null and _inference.is_ready() and _combat_active())
 
 
 func get_override_move_vector() -> Vector2:
@@ -94,8 +105,8 @@ func register_main(main_node: Node, player_node: Node2D) -> void:
 	_player_node = player_node
 	_terminated = false
 	_truncated = false
-	_tick = 0
 	_frames_in_step = 0
+	current_action_vec = Vector2.ZERO
 	_clear_events()
 	if is_rl_mode and _phase == Phase.WAIT_SCENE_READY:
 		# 留 1 个物理帧让原版波次与实体生成器完成首帧初始化
@@ -127,8 +138,12 @@ func notify_player_died() -> void:
 
 
 func notify_wave_ended() -> void:
+	if multi_wave and _terminated:
+		return
 	_events[5] = 1.0
-	_truncated = true
+	_truncated = not multi_wave
+	if multi_wave and RunData.current_wave >= RunData.nb_of_waves:
+		_terminated = true
 
 
 # === 锁步训练核心循环 ===
@@ -148,6 +163,9 @@ func _step_rl_mode() -> void:
 					_scene_warmup_frames -= 1
 				else:
 					_phase = Phase.SEND_RESET_STATE
+			elif multi_wave and OS.get_ticks_msec() - _transition_started >= TRANSITION_TIMEOUT_MS:
+				_reject_reset("Timed out loading combat for wave %d." % RunData.current_wave)
+				_await_and_handle_command()
 
 		Phase.SEND_RESET_STATE:
 			_send_current_state()
@@ -157,18 +175,47 @@ func _step_rl_mode() -> void:
 		Phase.STEPPING:
 			_tick += 1
 			_frames_in_step += 1
-			if _terminated or _truncated or _frames_in_step >= frame_skip:
+			if _terminated or _truncated or _events[5] > 0.0 or _frames_in_step >= frame_skip:
+				var wave_cleared: bool = _events[5] > 0.0
 				_send_current_state()
 				_clear_events()
 				if _terminated or _truncated:
 					current_action_vec = Vector2.ZERO
 					_phase = Phase.WAIT_RESET
 					_await_and_handle_command()
+				elif wave_cleared:
+					current_action_vec = Vector2.ZERO
+					_phase = Phase.BETWEEN_WAVES
+					_transition_started = OS.get_ticks_msec()
 				else:
 					_await_and_handle_command()
 
+		Phase.BETWEEN_WAVES:
+			_step_between_waves()
 
-func _await_and_handle_command() -> void:
+
+func _step_between_waves() -> void:
+	if _terminated:
+		_send_current_state()
+		_clear_events()
+		_phase = Phase.WAIT_RESET
+		_await_and_handle_command()
+		return
+
+	var scene: Node = get_tree().current_scene
+	var state: Dictionary = _shop.snapshot(scene)
+	if state.empty():
+		if OS.get_ticks_msec() - _transition_started >= TRANSITION_TIMEOUT_MS:
+			_reject_reset("Timed out waiting for the upgrade or shop scene after wave %d." % RunData.current_wave)
+			_await_and_handle_command()
+		return
+	if not _bridge.send_shop_state(state):
+		get_tree().quit(1)
+		return
+	_await_and_handle_command(scene, state["actions"])
+
+
+func _await_and_handle_command(scene: Node = null, shop_actions: Array = []) -> void:
 	var cmd: Dictionary = _bridge.recv_command(60000)
 	if not cmd.get("ok", false):
 		push_warning("[NeuroTato] Client disconnected or timed out; quitting RL worker.")
@@ -176,7 +223,7 @@ func _await_and_handle_command() -> void:
 		return
 
 	var op := int(cmd["opcode"])
-	if op == TCPBridgeScript.OPCODE_STEP:
+	if op == TCPBridgeScript.OPCODE_STEP and _phase != Phase.WAIT_RESET and _phase != Phase.BETWEEN_WAVES:
 		current_action_vec = cmd["move_vec"]
 		_frames_in_step = 0
 		_phase = Phase.STEPPING
@@ -185,6 +232,19 @@ func _await_and_handle_command() -> void:
 	elif op == TCPBridgeScript.OPCODE_CLOSE:
 		_bridge.stop()
 		get_tree().quit(0)
+	elif op == TCPBridgeScript.OPCODE_SHOP_ACTION and _phase == Phase.BETWEEN_WAVES:
+		var action := int(cmd["action"])
+		var slot := int(cmd["slot"])
+		if [action, slot] in shop_actions:
+			if action == ShopAdapterScript.Action.NEXT_WAVE:
+				_main_node = null
+				_player_node = null
+				_phase = Phase.WAIT_SCENE_READY
+			_shop.apply_action(scene, action, slot)
+			_transition_started = OS.get_ticks_msec()
+	else:
+		push_warning("[NeuroTato] Unexpected opcode %d in phase %d" % [op, _phase])
+		get_tree().quit(1)
 
 
 func _send_current_state() -> void:
@@ -221,6 +281,10 @@ func _apply_reset(cmd: Dictionary) -> void:
 	if weap_data == null:
 		_reject_reset("Unavailable weapon '%s'." % weapon_id)
 		return
+	var full_run := bool(cmd.get("multi_wave", false))
+	if full_run and int(cmd["wave"]) > RunData.nb_of_waves:
+		_reject_reset("Full-run starting wave cannot exceed %d." % RunData.nb_of_waves)
+		return
 
 	var ep_seed := int(cmd.get("seed", 0))
 	seed(ep_seed)
@@ -228,11 +292,18 @@ func _apply_reset(cmd: Dictionary) -> void:
 	if int(cmd["frame_skip"]) > 0:
 		frame_skip = int(cmd["frame_skip"])
 	current_action_vec = Vector2.ZERO
+	_tick = 0
 	_terminated = false
 	_truncated = false
 	_clear_events()
 	_main_node = null
 	_player_node = null
+	if full_run and not multi_wave:
+		_saved_disable_saving = DebugService.disable_saving
+		DebugService.disable_saving = true
+	elif multi_wave and not full_run:
+		DebugService.disable_saving = _saved_disable_saving
+	multi_wave = full_run
 
 	# Reset initializes bosses and elites using the selected zone.
 	RunData.current_zone = zone_data.my_id
@@ -247,6 +318,7 @@ func _apply_reset(cmd: Dictionary) -> void:
 
 	get_tree().paused = false
 	_phase = Phase.WAIT_SCENE_READY
+	_transition_started = OS.get_ticks_msec()
 	var err := get_tree().change_scene("res://main.tscn")
 	if err != OK:
 		_reject_reset("Could not load main.tscn (error %d)." % err)
@@ -295,7 +367,10 @@ func _try_load_local_inference() -> void:
 
 
 func _step_mod_inference() -> void:
-	if not is_instance_valid(_main_node) or not is_instance_valid(_player_node):
+	if not _combat_active():
+		current_action_vec = Vector2.ZERO
+		if ai_shop_assist_enabled:
+			_shop.assist(get_tree().current_scene)
 		return
 	_frames_in_step += 1
 	if _frames_in_step < frame_skip:
@@ -306,6 +381,10 @@ func _step_mod_inference() -> void:
 		current_action_vec = _inference.predict_direction(snap["obs"], snap["counts"])
 	else:
 		current_action_vec = Vector2.ZERO
+
+
+func _combat_active() -> bool:
+	return not get_tree().paused and is_instance_valid(_main_node) and is_instance_valid(_player_node) and not _main_node._wave_timer.is_stopped()
 
 
 func _clear_events() -> void:

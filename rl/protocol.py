@@ -5,6 +5,7 @@ import math
 import socket
 import struct
 from dataclasses import dataclass
+from enum import IntEnum
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +18,17 @@ FRAME_LEN_STRUCT = struct.Struct("<I")
 
 # Client -> Server
 # RESET: opcode(u8), seed(i32), wave(i32), frame_skip(i32), char_len(u16),
-# weapon_len(u16), UTF-8 character, UTF-8 weapon, optional UTF-8 zone
+# weapon_len(u16), UTF-8 character, UTF-8 weapon, optional UTF-8 zone.
+# Full-run clients append a NUL separator and flags(u8) after the zone.
 RESET_HEADER_STRUCT = struct.Struct("<BiiiHH")
+RESET_MULTI_WAVE = b"\x00\x01"
 # STEP: opcode(u8), action_mode(u8), action_id(i32), move_x(f32), move_y(f32)
 STEP_STRUCT = struct.Struct("<BBiff")
 # CLOSE: opcode(u8)
 CLOSE_STRUCT = struct.Struct("<B")
+# SHOP_ACTION: opcode(u8), version(u8), action(u8), slot(u8)
+SHOP_ACTION_STRUCT = struct.Struct("<BBBB")
+# SHOP_STATE: opcode(u8), version(u8), UTF-8 JSON snapshot
 
 # Server -> Client
 # STATE Header (40 bytes):
@@ -77,6 +83,8 @@ class ProtocolSpec:
     step_events_dim: int
     normalization: dict[str, float]
     opcode_reset_error: int = 11
+    opcode_shop_state: int = 12
+    opcode_shop_action: int = 13
 
     @property
     def total_obs_floats(self) -> int:
@@ -119,6 +127,8 @@ class ProtocolSpec:
             step_events_dim=int(raw["dims"]["step_events"]),
             normalization={k: float(v) for k, v in raw["normalization"].items()},
             opcode_reset_error=int(raw["opcodes"].get("RESET_ERROR", 11)),
+            opcode_shop_state=int(raw["opcodes"].get("SHOP_STATE", 12)),
+            opcode_shop_action=int(raw["opcodes"].get("SHOP_ACTION", 13)),
         )
 
 
@@ -142,6 +152,80 @@ class StatePacket:
     obs: dict[str, np.ndarray]
 
 
+class ShopPhase(IntEnum):
+    UPGRADE = 0
+    CRATE = 1
+    SHOP = 2
+
+
+class ShopActionKind(IntEnum):
+    BUY = 0
+    REROLL = 1
+    LOCK = 2
+    NEXT_WAVE = 3
+    CHOOSE_UPGRADE = 4
+    TAKE = 5
+    RECYCLE = 6
+    COMBINE = 7
+
+
+@dataclass(frozen=True)
+class ShopAction:
+    kind: ShopActionKind
+    slot: int = 0
+
+
+@dataclass(frozen=True)
+class ShopOffer:
+    slot: int
+    item_id: str
+    kind: str
+    tier: int
+    price: int
+    locked: bool
+    family: str
+    sets: tuple[str, ...]
+    effects: dict[str, float]
+    scaling: dict[str, float]
+    dps: float
+    mergeable: bool
+
+    @classmethod
+    def from_wire(cls, raw: dict[str, Any]) -> ShopOffer:
+        return cls(
+            slot=int(raw["slot"]),
+            item_id=raw["id"],
+            kind=raw["kind"],
+            tier=int(raw["tier"]),
+            price=int(raw.get("price", 0)),
+            locked=raw.get("locked", False),
+            family=raw.get("family", ""),
+            sets=tuple(raw.get("sets", [])),
+            effects=raw.get("effects", {}),
+            scaling=raw.get("scaling", {}),
+            dps=float(raw.get("dps", 0)),
+            mergeable=raw.get("mergeable", False),
+        )
+
+
+@dataclass(frozen=True)
+class ShopState:
+    phase: ShopPhase
+    wave: int
+    next_wave: int
+    materials: int
+    currency: int
+    hp_currency: bool
+    reroll_cost: int
+    rerolls: int
+    free_weapon_slots: int
+    stats: dict[str, float]
+    offers: tuple[ShopOffer, ...]
+    weapons: tuple[ShopOffer, ...]
+    item_count: int
+    actions: tuple[ShopAction, ...]
+
+
 def _frame(payload: bytes) -> bytes:
     return FRAME_LEN_STRUCT.pack(len(payload)) + payload
 
@@ -155,6 +239,7 @@ def encode_reset(
     character_id: str = "character_well_rounded",
     weapon_id: str = "weapon_smg_1",
     zone: int | str = 0,
+    multi_wave: bool = False,
 ) -> bytes:
     skip = spec.default_frame_skip if frame_skip is None else int(frame_skip)
     char_bytes = character_id.encode("utf-8")
@@ -169,7 +254,36 @@ def encode_reset(
     )
     zone_name = str(zone)
     zone_bytes = zone_name.encode("utf-8") if zone_name != "0" else b""
-    return _frame(header + char_bytes + weapon_bytes + zone_bytes)
+    if "\x00" in zone_name:
+        raise ValueError("Zone cannot contain NUL")
+    options = RESET_MULTI_WAVE if multi_wave else b""
+    return _frame(header + char_bytes + weapon_bytes + zone_bytes + options)
+
+
+def encode_shop_action(spec: ProtocolSpec, action: ShopAction) -> bytes:
+    return _frame(SHOP_ACTION_STRUCT.pack(spec.opcode_shop_action, spec.version, action.kind, action.slot))
+
+
+def decode_shop_state(payload: bytes, spec: ProtocolSpec) -> ShopState:
+    if payload[:2] != bytes((spec.opcode_shop_state, spec.version)):
+        raise ValueError("Expected a SHOP_STATE packet with the configured protocol version")
+    raw = json.loads(payload[2:].decode("utf-8"))
+    return ShopState(
+        phase=ShopPhase(raw["phase"]),
+        wave=int(raw["wave"]),
+        next_wave=int(raw["next_wave"]),
+        materials=int(raw["materials"]),
+        currency=int(raw["currency"]),
+        hp_currency=raw["hp_currency"],
+        reroll_cost=int(raw["reroll_cost"]),
+        rerolls=int(raw["rerolls"]),
+        free_weapon_slots=int(raw["free_weapon_slots"]),
+        stats=raw["stats"],
+        offers=tuple(ShopOffer.from_wire(offer) for offer in raw["offers"]),
+        weapons=tuple(ShopOffer.from_wire(weapon) for weapon in raw["weapons"]),
+        item_count=int(raw["item_count"]),
+        actions=tuple(ShopAction(ShopActionKind(kind), int(slot)) for kind, slot in raw["actions"]),
+    )
 
 
 def encode_step_discrete(spec: ProtocolSpec, action_id: int) -> bytes:
@@ -317,6 +431,13 @@ if __name__ == "__main__":
     default_payload = default_reset[FRAME_LEN_STRUCT.size:]
     dlc_reset = encode_reset(spec, zone="abyssal_terrors")
     assert dlc_reset == _frame(default_payload + b"abyssal_terrors")
+    assert encode_reset(spec, multi_wave=True) == _frame(default_payload + RESET_MULTI_WAVE)
+    assert encode_reset(spec, zone="abyssal_terrors", multi_wave=True) == _frame(
+        dlc_reset[FRAME_LEN_STRUCT.size:] + RESET_MULTI_WAVE
+    )
+    shop_action = ShopAction(ShopActionKind.BUY, 3)
+    assert encode_shop_action(spec, shop_action) == _frame(bytes((13, spec.version, 0, 3)))
     print(f"[OK] Protocol v{spec.version} | State packet size: {spec.expected_state_bytes} bytes")
     print(f"[OK] Tick={pkt.tick}, truncated={pkt.truncated}, enemy_mask_sum={pkt.obs['enemies_mask'].sum():.0f}")
     print(f"[OK] Reset frame={len(default_reset)}B, DLC reset={len(dlc_reset)}B, Step frame={len(encode_step_discrete(spec, 3))}B")
+    print("[OK] Full-run RESET and SHOP_ACTION framing")
