@@ -1,0 +1,89 @@
+# NeuroTato
+
+面向《土豆兄弟》（Brotato）的**接口化强化学习训练框架**与**零依赖 Godot 3.5 自动战斗 Mod**。
+
+- **训练期（Teacher）**：通过 Godot 3.5 原生 TCP 二进制锁步协议直接提取游戏场景树内的实体状态，在 PyTorch 中多进程并发训练 `Entity-Attention` 强化学习策略（无需视觉采集、零 Sim-to-Real 误差）。
+- **部署期（Student Mod）**：将大模型蒸馏为 ~2.7 万参数的轻量 MLP，权重导出为 ~110 KB 的 `policy.bin`，通过纯 GDScript 前向推理器打包为标准 ModLoader 6.x `.zip`——玩家订阅后**无需 Python 环境**，战斗中按 `F8` 一键切换 AI 接管与手操。
+
+> **合规声明**：本仓库不包含任何原版《土豆兄弟》的代码、场景或美术资产。本地训练需使用你合法拥有的正版游戏解包工程，且 `.gitignore` 已默认隔离原版目录。
+
+---
+
+## 快速开始
+
+### 1. 环境准备
+
+1. 安装 Python 3.10+ 及 PyTorch（建议 CUDA 版），然后以可编辑模式挂载本仓库：
+   ```bash
+   pip install -e . --no-build-isolation
+   ```
+2. 使用 [GDRETools](https://github.com/bruvzg/gdsdecomp) 解包你本地正版游戏目录下的 `Brotato.pck` 至 `D:\path\to\brotato_src`。
+3. 准备对应版本的 **Godot 3.5.x（GodotSteam）** 可执行文件。
+4. 将本仓库的 Mod 目录软链接到解包工程（不污染原版目录）：
+   ```powershell
+   .\scripts\link_mod.ps1 -BrotatoSrcDir "D:\path\to\brotato_src"
+   ```
+5. 首次接入前，请对照你本地解包版本的 `main.gd`、`player.gd`、`singletons/run_data.gd` 核对 `extensions/main_ext.gd` 与 `extensions/player_ext.gd` 的父类路径和方法签名。
+
+### 2. 联调与吞吐压测
+
+```bash
+# 协议与网络离线自检
+python -m rl.protocol
+python -m rl.models.entity_attention
+python -m rl.models.student_mlp
+
+# 单进程 Gymnasium 规范校验 + 3 次连续 Reset
+python tests/test_bridge.py --godot-exe "D:\path\to\Godot_v3.5.exe" --project-dir "D:\path\to\brotato_src" --check-env
+
+# 8 进程无头压测真实 SPS
+python tests/test_bridge.py --godot-exe "D:\path\to\Godot_v3.5.exe" --project-dir "D:\path\to\brotato_src" --workers 8 --steps 300
+```
+
+### 3. 启动 PPO 训练与回放
+
+```bash
+# 多进程无头训练（默认 8 并行，TensorBoard 日志输出至 runs/）
+python -m rl.train_ppo --godot-exe "D:\path\to\Godot_v3.5.exe" --project-dir "D:\path\to\brotato_src"
+
+# 实时监控曲线
+tensorboard --logdir runs
+
+# 带窗口加载检查点肉眼观察 AI 走位
+python -m rl.train_ppo --godot-exe "D:\path\to\Godot_v3.5.exe" --project-dir "D:\path\to\brotato_src" --eval-checkpoint checkpoints/<run>/best.pt
+```
+
+### 4. 策略蒸馏、导出权重与打 Mod
+
+```bash
+# 1. 从训练好的 Teacher 采集轨迹并蒸馏为轻量 StudentMLP
+python -m rl.distill \
+  --teacher-ckpt checkpoints/<run>/best.pt \
+  --godot-exe "D:\path\to\Godot_v3.5.exe" \
+  --project-dir "D:\path\to\brotato_src" \
+  --save-dataset checkpoints/teacher_rollouts.npz \
+  --output checkpoints/student_best.pt
+
+# 2. 导出二进制权重 policy.bin（并自动校验与 PyTorch 数值一致性）
+python -m rl.export_weights --student-ckpt checkpoints/student_best.pt
+
+# 3. 打包为标准 ModLoader 6.x zip（输出至 dist/）
+python scripts/pack_mod.py
+```
+
+### 局内使用（Mod 模式）
+
+1. 将生成的 `dist/Author-NeuroTato-v0.1.0.zip` 放入游戏的 Mod 目录（或通过 Steam 创意工坊订阅）。
+2. 正常启动《土豆兄弟》，进入战斗后按 `F8` 即可随时开关 AI 自动走位。
+
+---
+
+### 落地前的全链路冒烟测试（还没训练也能跑）
+
+全部 5 轮文件放好后，执行下面 3 条命令即可在本地把 **Student → 二进制导出校验 → Mod `.zip` 打包** 整条链路跑通：
+
+```bash
+python -m rl.models.student_mlp
+python -m rl.export_weights --dummy
+python scripts/pack_mod.py
+```
