@@ -1,0 +1,319 @@
+from __future__ import annotations
+
+import atexit
+import socket
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+from rl.env.reward import RewardConfig, RewardShaper
+from rl.protocol import (
+    ProtocolSpec,
+    StatePacket,
+    decode_state,
+    encode_close,
+    encode_reset,
+    encode_step_continuous,
+    encode_step_discrete,
+    recv_frame,
+    send_frame,
+)
+
+
+def _find_free_port(host: str = "127.0.0.1") -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
+        return int(s.getsockname()[1])
+
+
+class BrotatoEnv(gym.Env):
+    metadata = {"render_modes": ["human", "none"], "render_fps": 20}
+
+    def __init__(
+        self,
+        *,
+        godot_exe: str | Path | None = None,
+        project_dir: str | Path | None = None,
+        host: str = "127.0.0.1",
+        port: int | None = None,
+        launch_godot: bool = True,
+        render_mode: str = "none",
+        action_mode: str = "discrete",
+        frame_skip: int = 3,
+        wave: int = 1,
+        character_id: str = "character_well_rounded",
+        weapon_id: str = "weapon_smg_1",
+        protocol_spec: ProtocolSpec | None = None,
+        reward_config: RewardConfig | dict[str, Any] | None = None,
+        startup_timeout: float = 30.0,
+        step_timeout: float = 30.0,
+        extra_godot_args: list[str] | None = None,
+    ) -> None:
+        super().__init__()
+        self.spec = protocol_spec or ProtocolSpec.load()
+        self.godot_exe = str(godot_exe) if godot_exe is not None else None
+        self.project_dir = str(project_dir) if project_dir is not None else None
+        self.host = host
+        self.port = port if port is not None else _find_free_port(host)
+        self.launch_godot = launch_godot
+        self.render_mode = render_mode
+        self.action_mode = action_mode
+        self.frame_skip = int(frame_skip)
+        self.default_wave = int(wave)
+        self.default_character_id = character_id
+        self.default_weapon_id = weapon_id
+        self.startup_timeout = float(startup_timeout)
+        self.step_timeout = float(step_timeout)
+        self.extra_godot_args = list(extra_godot_args or [])
+
+        if isinstance(reward_config, dict):
+            rcfg = RewardConfig.from_dict(reward_config)
+        else:
+            rcfg = reward_config
+        self.reward_shaper = RewardShaper(self.spec, rcfg)
+
+        if self.action_mode == "discrete":
+            self.action_space = spaces.Discrete(self.spec.num_discrete_actions)
+        elif self.action_mode == "continuous":
+            self.action_space = spaces.Box(
+                low=-1.0, high=1.0, shape=(2,), dtype=np.float32
+            )
+        else:
+            raise ValueError(f"Unsupported action_mode: {self.action_mode}")
+
+        self.observation_space = spaces.Dict(
+            {
+                "player": spaces.Box(
+                    low=-10.0, high=25.0, shape=(self.spec.player_dim,), dtype=np.float32
+                ),
+                "enemies": spaces.Box(
+                    low=-10.0,
+                    high=10.0,
+                    shape=(self.spec.max_enemies, self.spec.enemy_dim),
+                    dtype=np.float32,
+                ),
+                "enemies_mask": spaces.Box(
+                    low=0.0, high=1.0, shape=(self.spec.max_enemies,), dtype=np.float32
+                ),
+                "projectiles": spaces.Box(
+                    low=-10.0,
+                    high=10.0,
+                    shape=(self.spec.max_projectiles, self.spec.projectile_dim),
+                    dtype=np.float32,
+                ),
+                "projectiles_mask": spaces.Box(
+                    low=0.0, high=1.0, shape=(self.spec.max_projectiles,), dtype=np.float32
+                ),
+                "spawns": spaces.Box(
+                    low=-10.0,
+                    high=10.0,
+                    shape=(self.spec.max_spawns, self.spec.spawn_dim),
+                    dtype=np.float32,
+                ),
+                "spawns_mask": spaces.Box(
+                    low=0.0, high=1.0, shape=(self.spec.max_spawns,), dtype=np.float32
+                ),
+                "pickups": spaces.Box(
+                    low=-10.0,
+                    high=10.0,
+                    shape=(self.spec.max_pickups, self.spec.pickup_dim),
+                    dtype=np.float32,
+                ),
+                "pickups_mask": spaces.Box(
+                    low=0.0, high=1.0, shape=(self.spec.max_pickups,), dtype=np.float32
+                ),
+            }
+        )
+
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._sock: socket.socket | None = None
+        self._closed = False
+        self._ep_materials = 0.0
+        self._ep_damage = 0.0
+        self._ep_kills = 0.0
+        self._ep_steps = 0
+
+        atexit.register(self.close)
+
+    def _ensure_connected(self) -> None:
+        if self._sock is not None:
+            return
+        if self.launch_godot:
+            self._launch_godot_process()
+        self._connect_socket()
+
+    def _launch_godot_process(self) -> None:
+        if not self.godot_exe or not self.project_dir:
+            raise ValueError("godot_exe and project_dir are required when launch_godot=True")
+
+        cmd = [self.godot_exe, "--path", self.project_dir]
+        if self.render_mode != "human":
+            cmd.extend(["--no-window", "--audio-driver", "Dummy"])
+        cmd.extend(self.extra_godot_args)
+        cmd.extend(
+            [
+                "--",
+                "--rl-mode",
+                f"--port={self.port}",
+                f"--frame-skip={self.frame_skip}",
+            ]
+        )
+
+        stdout_target = subprocess.DEVNULL if self.render_mode != "human" else None
+        stderr_target = subprocess.DEVNULL if self.render_mode != "human" else None
+
+        self._proc = subprocess.Popen(
+            cmd,
+            stdout=stdout_target,
+            stderr=stderr_target,
+        )
+
+    def _connect_socket(self) -> None:
+        deadline = time.monotonic() + self.startup_timeout
+        last_err: Exception | None = None
+
+        while time.monotonic() < deadline:
+            if self._proc is not None and self._proc.poll() is not None:
+                raise RuntimeError(
+                    f"Godot process exited early with return code {self._proc.returncode}"
+                )
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(2.0)
+                s.connect((self.host, self.port))
+                s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                s.settimeout(self.step_timeout)
+                self._sock = s
+                return
+            except OSError as exc:
+                last_err = exc
+                time.sleep(0.1)
+
+        raise TimeoutError(
+            f"Could not connect to Godot TCP bridge at {self.host}:{self.port} "
+            f"within {self.startup_timeout}s (last error: {last_err})"
+        )
+
+    def _reconnect_after_crash(self) -> None:
+        self._shutdown_connection()
+        self._ensure_connected()
+
+    def _recv_packet(self) -> StatePacket:
+        assert self._sock is not None
+        payload = recv_frame(self._sock)
+        return decode_state(payload, self.spec)
+
+    def reset(
+        self,
+        *,
+        seed: int | None = None,
+        options: dict[str, Any] | None = None,
+    ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+        super().reset(seed=seed)
+        opts = options or {}
+
+        ep_seed = int(seed) if seed is not None else int(self.np_random.integers(0, 2**31 - 1))
+        wave = int(opts.get("wave", self.default_wave))
+        character_id = str(opts.get("character_id", self.default_character_id))
+        weapon_id = str(opts.get("weapon_id", self.default_weapon_id))
+        frame_skip = int(opts.get("frame_skip", self.frame_skip))
+
+        self._ep_materials = 0.0
+        self._ep_damage = 0.0
+        self._ep_kills = 0.0
+        self._ep_steps = 0
+
+        self._ensure_connected()
+        frame = encode_reset(
+            self.spec,
+            seed=ep_seed,
+            wave=wave,
+            frame_skip=frame_skip,
+            character_id=character_id,
+            weapon_id=weapon_id,
+        )
+
+        try:
+            assert self._sock is not None
+            send_frame(self._sock, frame)
+            pkt = self._recv_packet()
+        except (OSError, ConnectionError):
+            if not self.launch_godot:
+                raise
+            # 子进程异常退出时自动拉起一次重试
+            self._reconnect_after_crash()
+            assert self._sock is not None
+            send_frame(self._sock, frame)
+            pkt = self._recv_packet()
+
+        info = {
+            "tick": pkt.tick,
+            "counts": pkt.counts,
+            "wave": wave,
+        }
+        return pkt.obs, info
+
+    def step(
+        self, action: Any
+    ) -> tuple[dict[str, np.ndarray], float, bool, bool, dict[str, Any]]:
+        assert self._sock is not None, "Call reset() before step()"
+
+        if self.action_mode == "discrete":
+            frame = encode_step_discrete(self.spec, int(action))
+        else:
+            arr = np.asarray(action, dtype=np.float32).reshape(-1)
+            frame = encode_step_continuous(self.spec, float(arr[0]), float(arr[1]))
+
+        send_frame(self._sock, frame)
+        pkt = self._recv_packet()
+
+        reward, breakdown = self.reward_shaper.compute(pkt)
+        self._ep_materials += pkt.events.materials_gained
+        self._ep_damage += pkt.events.damage_taken
+        self._ep_kills += pkt.events.enemies_killed
+        self._ep_steps += 1
+
+        info: dict[str, Any] = {
+            "tick": pkt.tick,
+            "counts": pkt.counts,
+            "wave_cleared": pkt.events.wave_cleared > 0.5,
+            "reward_breakdown": breakdown,
+            "ep_materials": self._ep_materials,
+            "ep_damage": self._ep_damage,
+            "ep_kills": self._ep_kills,
+            "ep_steps": self._ep_steps,
+        }
+        return pkt.obs, reward, pkt.terminated, pkt.truncated, info
+
+    def _shutdown_connection(self) -> None:
+        if self._sock is not None:
+            try:
+                send_frame(self._sock, encode_close(self.spec))
+            except OSError:
+                pass
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+
+        if self._proc is not None:
+            if self._proc.poll() is None:
+                self._proc.terminate()
+                try:
+                    self._proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    self._proc.kill()
+                    self._proc.wait(timeout=3.0)
+            self._proc = None
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._shutdown_connection()
