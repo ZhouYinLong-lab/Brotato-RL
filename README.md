@@ -58,7 +58,7 @@ python -m rl.train_ppo --godot-exe "D:\path\to\Godot_v3.5.exe" --project-dir "D:
 
 默认 PPO 配置从第 1 波开始完整单人对局。战斗收集的材料可以在商店购买武器和道具，所得装备和属性会带到后续波次。对局在死亡或完成第 20 波时结束。需要训练单波时将配置中的 `env.multi_wave` 设为 `false`，也可以通过 `BrotatoEnv.reset(options={"multi_wave": False})` 临时切换。
 
-Python 环境默认使用 `SynergyShopPolicy`。可用 `BrotatoEnv(multi_wave=True, shop_policy=...)` 注入其他策略，例如 `NeuralShopPolicy`。过关时的 `info["shop_decisions"]` 包含每次决策的 `(ShopState, ShopAction)`，可用 `NeuralShopPolicy.distribution(state)` 对记录的动作计算训练损失。
+Python 环境默认使用 `SynergyShopPolicy`。可用 `BrotatoEnv(multi_wave=True, shop_policy=...)` 注入其他策略，例如 `NeuralShopPolicy`。过关时的 `info["shop_decisions"]` 包含每次决策的 `(ShopState, ShopAction)`。把记录传给 `rl.shop.training.shop_episode_loss(policy, decisions)`，再用 PyTorch 优化器更新策略，即可离线模仿商店决策。后续可将战斗优势作为 `advantages` 传入，在同一对局中更新商店策略和战斗策略。使用优势时，记录应来自当前商店策略的采样，并排除环境强制执行的动作。
 
 TCP 客户端可在 RESET 可选区域字符串之后追加 `00 01` 字节来启用完整对局。非终局的清波 STATE 仍为 1,892 字节，随后发送 SHOP_STATE（操作码 12、版本号、UTF-8 JSON）。客户端用 SHOP_ACTION（操作码 13、版本号、动作号、槽位号，各占一字节）回应。以 SHOP_STATE 的 `actions` 作为合法动作列表。进入下一波后恢复接收 STATE 和发送 STEP。
 
