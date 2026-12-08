@@ -4,6 +4,7 @@ const TCPBridgeScript = preload("res://mods-unpacked/Author-NeuroTato/core/tcp_b
 const StateExtractorScript = preload("res://mods-unpacked/Author-NeuroTato/core/state_extractor.gd")
 const ShopAdapterScript = preload("res://mods-unpacked/Author-NeuroTato/core/shop_adapter.gd")
 const TRANSITION_TIMEOUT_MS := 25000
+const BUG_REPORT_ACTION := "open_bug_report"
 
 enum Phase {
 	IDLE,
@@ -62,6 +63,8 @@ func _ready() -> void:
 		print("[NeuroTato] RL lockstep mode active (port=%d, frame_skip=%d)" % [listen_port, frame_skip])
 	else:
 		_try_load_local_inference()
+		if _inference != null and _inference.is_ready():
+			_reserve_autopilot_key()
 
 
 func _exit_tree() -> void:
@@ -357,6 +360,26 @@ func _reject_reset(message: String) -> void:
 
 
 # === Mod 模式本地推理（第 5 轮接入 gd_inference.gd） ===
+
+func _reserve_autopilot_key() -> void:
+	if not InputMap.has_action(BUG_REPORT_ACTION):
+		return
+
+	# The release build polls this action and pauses combat when it sees F8.
+	# Keep the bug reporter on F7, which is also its key in the editor.
+	for event in InputMap.get_action_list(BUG_REPORT_ACTION):
+		if not event is InputEventKey:
+			continue
+		if event.scancode != KEY_F8 and event.physical_scancode != KEY_F8:
+			continue
+		var replacement: InputEventKey = event.duplicate()
+		if replacement.scancode == KEY_F8:
+			replacement.scancode = KEY_F7
+		if replacement.physical_scancode == KEY_F8:
+			replacement.physical_scancode = KEY_F7
+		InputMap.action_erase_event(BUG_REPORT_ACTION, event)
+		InputMap.action_add_event(BUG_REPORT_ACTION, replacement)
+
 
 func _try_load_local_inference() -> void:
 	var script_path := "res://mods-unpacked/Author-NeuroTato/core/gd_inference.gd"
