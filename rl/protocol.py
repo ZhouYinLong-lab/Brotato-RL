@@ -4,7 +4,7 @@ import json
 import math
 import socket
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
 from typing import Any
@@ -167,6 +167,7 @@ class ShopActionKind(IntEnum):
     TAKE = 5
     RECYCLE = 6
     COMBINE = 7
+    REPLACE_WEAPON = 8  # The slot identifies the shop offer, paired with an owned weapon by the game.
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,10 @@ class ShopOffer:
     scaling: dict[str, float]
     dps: float
     mergeable: bool
+    ranged: bool | None = None
+    hit_rate: float = 0.0
+    replacement_gain: float = 0.0
+    replacement_cost: int = 0
 
     @classmethod
     def from_wire(cls, raw: dict[str, Any]) -> ShopOffer:
@@ -205,6 +210,10 @@ class ShopOffer:
             scaling=raw.get("scaling", {}),
             dps=float(raw.get("dps", 0)),
             mergeable=raw.get("mergeable", False),
+            ranged=raw.get("ranged"),
+            hit_rate=float(raw.get("hit_rate", 0)),
+            replacement_gain=float(raw.get("replacement_gain", 0)),
+            replacement_cost=int(raw.get("replacement_cost", 0)),
         )
 
 
@@ -224,6 +233,9 @@ class ShopState:
     weapons: tuple[ShopOffer, ...]
     item_count: int
     actions: tuple[ShopAction, ...]
+    stat_gains: dict[str, float] = field(default_factory=dict)
+    stat_caps: dict[str, float] = field(default_factory=dict)
+    structures: int = 0
 
 
 def _frame(payload: bytes) -> bytes:
@@ -283,6 +295,9 @@ def decode_shop_state(payload: bytes, spec: ProtocolSpec) -> ShopState:
         weapons=tuple(ShopOffer.from_wire(weapon) for weapon in raw["weapons"]),
         item_count=int(raw["item_count"]),
         actions=tuple(ShopAction(ShopActionKind(kind), int(slot)) for kind, slot in raw["actions"]),
+        stat_gains=raw.get("stat_gains", {}),
+        stat_caps=raw.get("stat_caps", {}),
+        structures=int(raw.get("structures", 0)),
     )
 
 
@@ -437,6 +452,8 @@ if __name__ == "__main__":
     )
     shop_action = ShopAction(ShopActionKind.BUY, 3)
     assert encode_shop_action(spec, shop_action) == _frame(bytes((13, spec.version, 0, 3)))
+    replacement = ShopAction(ShopActionKind.REPLACE_WEAPON, 2)
+    assert encode_shop_action(spec, replacement) == _frame(bytes((13, spec.version, 8, 2)))
     print(f"[OK] Protocol v{spec.version} | State packet size: {spec.expected_state_bytes} bytes")
     print(f"[OK] Tick={pkt.tick}, truncated={pkt.truncated}, enemy_mask_sum={pkt.obs['enemies_mask'].sum():.0f}")
     print(f"[OK] Reset frame={len(default_reset)}B, DLC reset={len(dlc_reset)}B, Step frame={len(encode_step_discrete(spec, 3))}B")

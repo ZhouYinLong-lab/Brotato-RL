@@ -12,6 +12,7 @@ NEXT_WAVE = ShopAction(Action.NEXT_WAVE)
 REROLL = ShopAction(Action.REROLL)
 BUY = ShopAction(Action.BUY)
 LOCK = ShopAction(Action.LOCK)
+REPLACE_WEAPON = ShopAction(Action.REPLACE_WEAPON)
 
 
 def shop(
@@ -83,6 +84,45 @@ def test_buy_mergeable_weapon_at_full_slots() -> None:
     )
     state = shop(120, BUY, REROLL, offers=(smg,))
     assert select(replace(state, weapons=(smg,) * 6)) == BUY
+
+
+def test_item_value_uses_equipped_scaling_and_character_stat_gains() -> None:
+    ranged = replace(offer(25), kind="weapon", scaling={"stat_ranged_damage": 0.5}, hit_rate=12)
+    melee = replace(ranged, scaling={"stat_melee_damage": 1.0}, hit_rate=1)
+    mastery = offer(55, stat_melee_damage=6, stat_ranged_damage=-3)
+    magazine = replace(
+        offer(60, stat_ranged_damage=2, stat_attack_speed=10, stat_percent_damage=-6), slot=1,
+    )
+    buy_magazine = ShopAction(Action.BUY, 1)
+    state = shop(300, BUY, buy_magazine, offers=(mastery, magazine))
+    assert select(replace(state, weapons=(ranged,) * 6)) == buy_magazine
+    assert select(replace(state, weapons=(melee,) * 6)) == BUY
+    armor = offer(25, stat_armor=6)
+    state = shop(300, BUY, offers=(armor,))
+    assert select(state) == BUY
+    assert select(replace(state, stat_gains={"stat_armor": 0})) == NEXT_WAVE
+
+
+def test_values_engineering_with_structures_and_respects_stat_caps() -> None:
+    engineering = offer(30, stat_engineering=3, stat_melee_damage=-1)
+    state = shop(200, BUY, offers=(engineering,))
+    assert select(state) == NEXT_WAVE
+    assert select(replace(state, structures=2)) == BUY
+    dodge = offer(30, stat_dodge=6)
+    state = shop(200, BUY, offers=(dodge,))
+    assert select(replace(state, stats={"stat_dodge": 60}, stat_caps={"stat_dodge": 60})) == NEXT_WAVE
+
+
+def test_replacement_is_one_legal_purchase_with_net_cost_and_gain() -> None:
+    target = replace(
+        offer(90), kind="weapon", tier=2, replacement_gain=19, replacement_cost=70,
+    )
+    state = shop(70, REPLACE_WEAPON, offers=(target,))
+    assert select(state) == REPLACE_WEAPON
+    assert select(replace(state, actions=(NEXT_WAVE,))) == NEXT_WAVE
+    assert select(replace(state, hp_currency=True)) == NEXT_WAVE
+    assert select(replace(state, offers=(replace(target, replacement_gain=0),))) == NEXT_WAVE
+    assert torch.isfinite(NeuralShopPolicy().distribution(state).logits).all()
 
 
 def test_neural_scorer_trains_offline_with_imitation_and_combat_advantages() -> None:
