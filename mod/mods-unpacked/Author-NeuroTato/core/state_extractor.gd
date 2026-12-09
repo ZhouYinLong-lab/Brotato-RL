@@ -209,17 +209,8 @@ func _get_spawn_warnings(main_node: Node) -> Array:
 
 
 func _get_pickups(main_node: Node) -> Array:
-	var out := []
-	for prop in ["_active_golds", "_golds", "_consumables", "_items"]:
-		var val = main_node.get(prop)
-		if val is Array:
-			out += val
-		elif is_instance_valid(val) and val is Node:
-			out += val.get_children()
-	if out.empty():
-		out += main_node.get_tree().get_nodes_in_group("golds")
-		out += main_node.get_tree().get_nodes_in_group("consumables")
-	return out
+	# Main removes pickups from these arrays when they return to the node pool.
+	return main_node._active_golds + main_node._consumables
 
 
 func _read_zone_bounds(main_node: Node) -> Rect2:
@@ -323,12 +314,12 @@ func _read_spawn_time_left(sp: Node2D) -> float:
 
 
 func _read_pickup_type(pk: Node2D) -> float:
-	# 0.0 = 普通材料, 0.5 = 回血消耗品, 1.0 = 宝箱/高级掉落
-	var lower_name := pk.name.to_lower()
-	if "crate" in lower_name or "chest" in lower_name or "item" in lower_name:
-		return 1.0
-	if "consumable" in lower_name or "fruit" in lower_name or pk.is_in_group("consumables"):
-		return 0.5
+	# Both item boxes and fruit use Consumable nodes with pooled instance names.
+	if pk is Consumable and pk.consumable_data != null:
+		if pk.consumable_data.to_be_processed_at_end_of_wave:
+			return 1.0
+		if pk.has_healing_effect():
+			return 0.5
 	return 0.0
 
 

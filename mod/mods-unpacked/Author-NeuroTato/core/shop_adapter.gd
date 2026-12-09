@@ -158,28 +158,63 @@ func assist(scene: Node) -> void:
 	var state := snapshot(scene)
 	if state.empty():
 		return
-	var best := []
-	var best_score := -INF
-	for action in state["actions"]:
-		match int(action[0]):
-			Action.TAKE:
-				apply_action(scene, Action.TAKE, 0)
-				return
-			Action.RECYCLE:
-				best = action
-			Action.BUY, Action.CHOOSE_UPGRADE:
-				for offer in state["offers"]:
-					if offer["slot"] != action[1]:
-						continue
-					var score := float(offer["tier"])
-					if action[0] == Action.BUY:
-						if state["hp_currency"] or offer["kind"] != "weapon":
-							continue
-						for weapon in state["weapons"]:
-							if weapon["family"] == offer["family"]:
-								score += 4.0
-					if score > best_score:
-						best = action
-						best_score = score
-	if not best.empty():
-		apply_action(scene, best[0], best[1])
+	var actions: Array = state["actions"]
+	match int(state["phase"]):
+		Phase.CRATE:
+			var action: int = Action.TAKE if [Action.TAKE, 0] in actions else Action.RECYCLE
+			apply_action(scene, action, 0)
+		Phase.UPGRADE:
+			var best_slot := -1
+			var best_tier := -1
+			for offer in state["offers"]:
+				if offer["tier"] > best_tier:
+					best_slot = offer["slot"]
+					best_tier = offer["tier"]
+			if best_slot >= 0:
+				apply_action(scene, Action.CHOOSE_UPGRADE, best_slot)
+		Phase.SHOP:
+			var action := _choose_shop_action(state)
+			apply_action(scene, action[0], action[1])
+
+
+func _choose_shop_action(state: Dictionary) -> Array:
+	var actions: Array = state["actions"]
+	var best_buy := -1
+	var best_buy_score := -INF
+	var best_lock := -1
+	var best_lock_score := -INF
+	var has_lock := false
+	for offer in state["offers"]:
+		var slot: int = offer["slot"]
+		var is_weapon: bool = offer["kind"] == "weapon"
+		var score := float(offer["tier"])
+		if is_weapon:
+			score += 2.0
+			for weapon in state["weapons"]:
+				if weapon["family"] == offer["family"]:
+					score += 4.0
+					break
+		var uses_hp: bool = state["hp_currency"]
+		var safe_buy: bool = not uses_hp or (is_weapon and state["currency"] - offer["price"] >= 10)
+		if [Action.BUY, slot] in actions and safe_buy and score > best_buy_score:
+			best_buy = slot
+			best_buy_score = score
+		if offer["locked"]:
+			has_lock = true
+		if not uses_hp and offer["price"] > state["currency"] and [Action.LOCK, slot] in actions:
+			if (not is_weapon or state["free_weapon_slots"] > 0 or offer["mergeable"]) and score > best_lock_score:
+				best_lock = slot
+				best_lock_score = score
+
+	if best_buy >= 0:
+		return [Action.BUY, best_buy]
+	# Limit rerolls so a visit always finishes, and reserve materials for a purchase.
+	var cost: int = state["reroll_cost"]
+	var materials: int = state["materials"]
+	var purchase_budget: int = 12 + 3 * state["wave"]
+	if state["rerolls"] == 0 and [Action.REROLL, 0] in actions:
+		if cost == 0 or (cost <= 0.30 * materials and materials - cost >= purchase_budget):
+			return [Action.REROLL, 0]
+	if not has_lock and best_lock >= 0:
+		return [Action.LOCK, best_lock]
+	return [Action.NEXT_WAVE, 0]

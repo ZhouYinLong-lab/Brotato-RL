@@ -89,8 +89,13 @@ func _unhandled_input(event: InputEvent) -> void:
 func _physics_process(_delta: float) -> void:
 	if is_rl_mode:
 		_step_rl_mode()
-	elif ai_autopilot_enabled:
-		_step_mod_inference()
+	elif _combat_active():
+		if ai_autopilot_enabled:
+			_step_mod_inference()
+	else:
+		current_action_vec = Vector2.ZERO
+		if ai_shop_assist_enabled:
+			_shop.assist(get_tree().current_scene)
 
 
 # === 外部扩展钩子（由 main_ext.gd / player_ext.gd 调用） ===
@@ -390,11 +395,6 @@ func _try_load_local_inference() -> void:
 
 
 func _step_mod_inference() -> void:
-	if not _combat_active():
-		current_action_vec = Vector2.ZERO
-		if ai_shop_assist_enabled:
-			_shop.assist(get_tree().current_scene)
-		return
 	_frames_in_step += 1
 	if _frames_in_step < frame_skip:
 		return
