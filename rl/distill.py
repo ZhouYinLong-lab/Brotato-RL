@@ -7,7 +7,6 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.utils.data import DataLoader, TensorDataset
 
 from rl.env.brotato_env import BrotatoEnv
 from rl.models.entity_attention import EntityAttentionActorCritic, ModelConfig
@@ -30,6 +29,7 @@ def collect_teacher_dataset(
     num_steps: int,
     explore_eps: float,
     device: torch.device,
+    seed: int = 777,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     action_mode = teacher.cfg.action_mode
     env = BrotatoEnv(
@@ -52,8 +52,8 @@ def collect_teacher_dataset(
     episode_ids = np.empty(num_steps, dtype=np.int32)
 
     try:
-        obs, info = env.reset(seed=777)
-        rng = np.random.default_rng(777)
+        obs, info = env.reset(seed=seed)
+        rng = np.random.default_rng(seed)
         episodes = 0
         for i in range(num_steps):
             obs_t = {
@@ -89,10 +89,10 @@ def collect_teacher_dataset(
             if terminated or truncated or target_cleared:
                 episodes += 1
                 if i + 1 < num_steps:
-                    obs, info = env.reset(seed=777 + episodes)
+                    obs, info = env.reset(seed=seed + episodes)
 
             if (i + 1) % 5000 == 0 or (i + 1) == num_steps:
-                print(f"[Collect] {i + 1:,}/{num_steps:,} steps ({episodes} episodes)")
+                print(f"[Collect] {i + 1:,}/{num_steps:,} steps ({episodes} episodes)", flush=True)
     finally:
         env.close()
 
@@ -119,31 +119,20 @@ def train_student(
     ce_weight: float,
     device: torch.device,
     episode_ids: np.ndarray | None = None,
+    wave_ids: np.ndarray | None = None,
+    normalize_inputs: bool = False,
 ) -> tuple[StudentMLP, dict[str, float]]:
-    rng = np.random.default_rng(42)
-    episodes = np.unique(episode_ids) if episode_ids is not None else []
-    if len(episodes) >= 2:
-        validation_episodes = rng.permutation(episodes)[:max(1, len(episodes) // 10)]
-        validation_mask = np.isin(episode_ids, validation_episodes)
-        val_idx = np.flatnonzero(validation_mask)
-        train_idx = np.flatnonzero(~validation_mask)
-    else:
-        perm = rng.permutation(len(xs))
-        n_val = max(1, len(xs) // 10)
-        val_idx = perm[:n_val]
-        train_idx = perm[n_val:]
+    train_idx, val_idx = split_dataset(len(xs), episode_ids, wave_ids)
 
-    train_ds = TensorDataset(
-        torch.from_numpy(xs[train_idx]),
-        torch.from_numpy(ys[train_idx]),
-    )
-    val_ds = TensorDataset(
-        torch.from_numpy(xs[val_idx]),
-        torch.from_numpy(ys[val_idx]),
-    )
-
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
-    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
+    train_x = torch.from_numpy(xs[train_idx]).to(device)
+    train_y = torch.from_numpy(ys[train_idx]).to(device)
+    val_x = torch.from_numpy(xs[val_idx]).to(device)
+    val_y = torch.from_numpy(ys[val_idx]).to(device)
+    if normalize_inputs:
+        mean = train_x.mean(dim=0)
+        scale = train_x.std(dim=0, unbiased=False).clamp_min(0.02)
+        train_x.sub_(mean).div_(scale)
+        val_x.sub_(mean).div_(scale)
 
     student = StudentMLP(spec, student_cfg).to(device)
     optimizer = torch.optim.AdamW(student.parameters(), lr=lr, weight_decay=1e-4)
@@ -155,10 +144,9 @@ def train_student(
 
     for epoch in range(1, epochs + 1):
         student.train()
-        train_loss_sum = 0.0
-        for bx, by in train_loader:
-            bx = bx.to(device)
-            by = by.to(device)
+        train_loss_sum = torch.zeros((), device=device)
+        for indices in torch.randperm(len(train_idx), device=device).split(batch_size):
+            bx, by = train_x[indices], train_y[indices]
             pred = student.forward_flat(bx)
 
             if student_cfg.action_mode == "discrete":
@@ -175,19 +163,16 @@ def train_student(
             loss.backward()
             torch.nn.utils.clip_grad_norm_(student.parameters(), 1.0)
             optimizer.step()
-            train_loss_sum += loss.item() * bx.size(0)
+            train_loss_sum += loss.detach() * bx.size(0)
 
         scheduler.step()
 
         # 验证集评估
         student.eval()
-        val_loss_sum = 0.0
-        val_agree = 0
-        val_count = 0
+        val_loss_sum = torch.zeros((), device=device)
+        val_agree = torch.zeros((), device=device, dtype=torch.int64)
         with torch.no_grad():
-            for bx, by in val_loader:
-                bx = bx.to(device)
-                by = by.to(device)
+            for bx, by in zip(val_x.split(batch_size), val_y.split(batch_size)):
                 pred = student.forward_flat(bx)
                 if student_cfg.action_mode == "discrete":
                     log_p = F.log_softmax(pred / temperature, dim=-1)
@@ -195,15 +180,14 @@ def train_student(
                     kl = F.kl_div(log_p, q, reduction="batchmean") * (temperature * temperature)
                     ce = F.cross_entropy(pred, torch.argmax(by, dim=-1))
                     loss = kl + ce_weight * ce
-                    val_agree += int((torch.argmax(pred, dim=-1) == torch.argmax(by, dim=-1)).sum().item())
+                    val_agree += (torch.argmax(pred, dim=-1) == torch.argmax(by, dim=-1)).sum()
                 else:
                     loss = F.mse_loss(pred, by)
-                val_loss_sum += loss.item() * bx.size(0)
-                val_count += bx.size(0)
+                val_loss_sum += loss * bx.size(0)
 
-        train_loss = train_loss_sum / max(1, len(train_ds))
-        val_loss = val_loss_sum / max(1, val_count)
-        agree_pct = (100.0 * val_agree / max(1, val_count)) if student_cfg.action_mode == "discrete" else 0.0
+        train_loss = train_loss_sum.item() / len(train_idx)
+        val_loss = val_loss_sum.item() / len(val_idx)
+        agree_pct = 100.0 * val_agree.item() / len(val_idx)
 
         if val_loss < best_val_loss:
             best_val_loss = val_loss
@@ -216,7 +200,49 @@ def train_student(
 
     assert best_state is not None
     student.load_state_dict(best_state)
+    if normalize_inputs:
+        # Fold the training transform into the first affine layer for export.
+        with torch.no_grad():
+            first = student.layers[0]
+            first.weight.div_(scale)
+            first.bias.sub_(first.weight @ mean)
     return student, best_metrics
+
+
+def split_dataset(
+    sample_count: int,
+    episode_ids: np.ndarray | None,
+    wave_ids: np.ndarray | None,
+) -> tuple[np.ndarray, np.ndarray]:
+    if sample_count < 2:
+        raise ValueError("Distillation requires at least two samples")
+    rng = np.random.default_rng(42)
+    episodes = np.unique(episode_ids) if episode_ids is not None else []
+    if len(episodes) >= 2:
+        validation_episodes = rng.permutation(episodes)[:max(1, len(episodes) // 10)]
+        validation_mask = np.isin(episode_ids, validation_episodes)
+        val_idx = np.flatnonzero(validation_mask)
+        train_idx = np.flatnonzero(~validation_mask)
+    else:
+        if wave_ids is not None:
+            raise ValueError("Wave balancing requires rollout IDs from at least two episodes")
+        perm = rng.permutation(sample_count)
+        n_val = max(1, sample_count // 10)
+        train_idx, val_idx = perm[n_val:], perm[:n_val]
+    if wave_ids is None:
+        return train_idx, val_idx
+
+    waves = np.unique(wave_ids)
+    balanced = []
+    for label, indices in (("training", train_idx), ("validation", val_idx)):
+        groups = [indices[wave_ids[indices] == wave] for wave in waves]
+        quota = min(map(len, groups))
+        if quota == 0:
+            missing = [int(wave) for wave, group in zip(waves, groups) if not len(group)]
+            raise ValueError(f"Wave balancing needs more rollouts: missing {label} waves {missing}")
+        balanced.append(np.concatenate([rng.choice(group, size=quota, replace=False) for group in groups]))
+        print(f"[Balance] {label}: {quota:,} samples per wave over {waves.tolist()}")
+    return balanced[0], balanced[1]
 
 
 def main() -> None:
@@ -240,6 +266,9 @@ def main() -> None:
     parser.add_argument("--temperature", type=float, default=1.5)
     parser.add_argument("--ce-weight", type=float, default=0.25)
     parser.add_argument("--port", type=int, default=5200)
+    parser.add_argument("--seed", type=int, default=777, help="Seed for the first teacher episode")
+    parser.add_argument("--balance-waves", action="store_true", help="Sample each wave equally within both splits")
+    parser.add_argument("--normalize-inputs", action="store_true", help="Standardize training features and fold the transform into the exported weights")
     parser.add_argument("--wave", type=int, default=1)
     parser.add_argument(
         "--through-wave", type=int,
@@ -255,6 +284,7 @@ def main() -> None:
         parser.error("--through-wave requires 1 <= --wave <= --through-wave <= 20")
 
     device = torch.device("cuda" if torch.cuda.is_available() and not args.cpu else "cpu")
+    torch.manual_seed(args.seed)
     spec = ProtocolSpec.load()
 
     if args.load_dataset:
@@ -262,6 +292,7 @@ def main() -> None:
         xs = data["xs"]
         ys = data["ys"]
         episode_ids = data["episode_ids"] if "episode_ids" in data else None
+        wave_ids = data["wave_ids"] if "wave_ids" in data else None
         action_mode = str(data["action_mode"].item()) if "action_mode" in data else args.action_mode
         student_cfg = StudentConfig(
             k_enemies=int(data["k_enemies"].item()) if "k_enemies" in data else args.k_enemies,
@@ -306,6 +337,7 @@ def main() -> None:
             num_steps=args.collect_steps,
             explore_eps=args.explore_eps,
             device=device,
+            seed=args.seed,
         )
 
         if args.save_dataset:
@@ -325,6 +357,8 @@ def main() -> None:
             )
             print(f"[Saved] Dataset written to {save_p}")
 
+    if args.balance_waves and wave_ids is None:
+        parser.error("--balance-waves requires a dataset with wave_ids")
     student, metrics = train_student(
         xs=xs,
         ys=ys,
@@ -337,6 +371,8 @@ def main() -> None:
         ce_weight=args.ce_weight,
         device=device,
         episode_ids=episode_ids,
+        wave_ids=wave_ids if args.balance_waves else None,
+        normalize_inputs=args.normalize_inputs,
     )
 
     out_path = Path(args.output)

@@ -1,5 +1,7 @@
 extends Reference
 
+const TacticalMovement = preload("res://mods-unpacked/Author-NeuroTato/core/tactical_movement.gd")
+
 const EXPECTED_MAGIC := "NTAT"
 const EXPECTED_FORMAT_VERSION := 1
 const EXPECTED_PROTOCOL_VERSION := 1
@@ -54,9 +56,13 @@ var _k_spawns := 6
 var _k_pickups := 6
 var _input_dim := 0
 
-# 每层元素格式: {in_dim, out_dim, act, weights(Array), biases(Array), out_buf(Array)}
 var _layers := []
 var _input_buf := []
+var _active_inputs := []
+var _active_indices := []
+var _next_inputs := []
+var _next_indices := []
+var _tactics := TacticalMovement.new()
 
 
 func is_ready() -> bool:
@@ -137,15 +143,30 @@ func load_weights(path: String) -> bool:
 		for bi in range(out_dim):
 			biases[bi] = buf.get_float()
 
+		# Godot's native Basis.xform multiplies three inputs into three
+		# outputs at once. Pad the last block of each layer with zeroes.
+		var input_blocks := int(ceil(in_dim / 3.0))
+		var output_blocks := int(ceil(out_dim / 3.0))
+		var rows := []
+		var bias_blocks := []
+		for o in range(0, output_blocks * 3, 3):
+			var blocks := []
+			bias_blocks.append(_read_vec3(biases, o))
+			for i in range(0, input_blocks * 3, 3):
+				var width: int = min(3, in_dim - i)
+				var row0 := _read_vec3(weights, o * in_dim + i, width)
+				var row1 := _read_vec3(weights, (o + 1) * in_dim + i, width) if o + 1 < out_dim else Vector3.ZERO
+				var row2 := _read_vec3(weights, (o + 2) * in_dim + i, width) if o + 2 < out_dim else Vector3.ZERO
+				blocks.append(Basis(row0, row1, row2).transposed())
+			rows.append(blocks)
 		var out_buf := []
 		out_buf.resize(out_dim)
 
 		_layers.append({
-			"in_dim": in_dim,
 			"out_dim": out_dim,
 			"act": act,
-			"weights": weights,
-			"biases": biases,
+			"rows": rows,
+			"biases": bias_blocks,
 			"out_buf": out_buf,
 		})
 
@@ -154,52 +175,89 @@ func load_weights(path: String) -> bool:
 	return true
 
 
-func predict_direction(obs_floats: Array, counts: Dictionary) -> Vector2:
+func predict_direction(obs_floats: Array, counts: Dictionary, apply_tactics: bool = true) -> Vector2:
 	if not _ready_flag:
 		return Vector2.ZERO
 
 	_pack_input(obs_floats, counts)
-
-	var cur: Array = _input_buf
-	for layer in _layers:
-		var in_dim: int = layer["in_dim"]
-		var out_dim: int = layer["out_dim"]
-		var act: int = layer["act"]
-		var w: Array = layer["weights"]
-		var b: Array = layer["biases"]
-		var out: Array = layer["out_buf"]
-
-		var row_offset := 0
-		for o in range(out_dim):
-			var acc: float = b[o]
-			for j in range(in_dim):
-				acc += w[row_offset + j] * cur[j]
-			if act == ACT_RELU:
-				out[o] = acc if acc > 0.0 else 0.0
-			elif act == ACT_TANH:
-				out[o] = tanh(acc)
-			else:
-				out[o] = acc
-			row_offset += in_dim
-		cur = out
+	var logits := _forward()
 
 	if _action_mode == MODE_DISCRETE:
+		if apply_tactics and logits.size() == DISCRETE_DIRECTIONS.size():
+			return _tactics.select_direction(logits, DISCRETE_DIRECTIONS, obs_floats, counts)
 		var best_idx := 0
-		var best_val: float = cur[0]
-		for i in range(1, cur.size()):
-			if cur[i] > best_val:
-				best_val = cur[i]
+		for i in range(1, logits.size()):
+			if logits[i] > logits[best_idx]:
 				best_idx = i
-		if best_idx >= 0 and best_idx < DISCRETE_DIRECTIONS.size():
+		if best_idx < DISCRETE_DIRECTIONS.size():
 			return DISCRETE_DIRECTIONS[best_idx]
 		return Vector2.ZERO
 
-	var vx: float = clamp(float(cur[0]), -1.0, 1.0)
-	var vy: float = clamp(float(cur[1]), -1.0, 1.0)
+	var vx: float = clamp(float(logits[0]), -1.0, 1.0)
+	var vy: float = clamp(float(logits[1]), -1.0, 1.0)
 	var v := Vector2(vx, vy)
 	if v.length_squared() > 1.0:
 		v = v.normalized()
 	return v
+
+
+func _forward() -> Array:
+	_active_inputs.clear()
+	_active_indices.clear()
+	for i in range(0, _input_dim, 3):
+		var values := _read_vec3(_input_buf, i)
+		if values != Vector3.ZERO:
+			_active_inputs.append(values)
+			_active_indices.append(i / 3)
+
+	for layer_idx in range(_layers.size()):
+		var layer: Dictionary = _layers[layer_idx]
+		var out_dim: int = layer["out_dim"]
+		var act: int = layer["act"]
+		var rows: Array = layer["rows"]
+		var biases: Array = layer["biases"]
+		var out: Array = layer["out_buf"]
+		var last_layer := layer_idx == _layers.size() - 1
+		var active := range(_active_inputs.size())
+		_next_inputs.clear()
+		_next_indices.clear()
+
+		for row in range(rows.size()):
+			var acc: Vector3 = biases[row]
+			var blocks: Array = rows[row]
+			for j in active:
+				var block: Basis = blocks[_active_indices[j]]
+				acc += block.xform(_active_inputs[j])
+			if act == ACT_RELU:
+				acc = Vector3(max(0.0, acc.x), max(0.0, acc.y), max(0.0, acc.z))
+			elif act == ACT_TANH:
+				acc = Vector3(tanh(acc.x), tanh(acc.y), tanh(acc.z))
+			if last_layer:
+				var o := row * 3
+				out[o] = acc.x
+				if o + 1 < out_dim:
+					out[o + 1] = acc.y
+				if o + 2 < out_dim:
+					out[o + 2] = acc.z
+			elif acc != Vector3.ZERO:
+				_next_inputs.append(acc)
+				_next_indices.append(row)
+
+		var prev_inputs := _active_inputs
+		var prev_indices := _active_indices
+		_active_inputs = _next_inputs
+		_active_indices = _next_indices
+		_next_inputs = prev_inputs
+		_next_indices = prev_indices
+	return _layers.back()["out_buf"]
+
+
+func _read_vec3(values: Array, start: int, width: int = 3) -> Vector3:
+	return Vector3(
+		values[start],
+		values[start + 1] if width > 1 and start + 1 < values.size() else 0.0,
+		values[start + 2] if width > 2 and start + 2 < values.size() else 0.0
+	)
 
 
 func _pack_input(obs_floats: Array, counts: Dictionary) -> void:

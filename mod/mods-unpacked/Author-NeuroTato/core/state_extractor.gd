@@ -35,7 +35,7 @@ func _init() -> void:
 	_zero_buffer()
 
 
-func extract(main_node: Node, player_node: Node2D) -> Dictionary:
+func extract(main_node: Node, player_node: Node2D, include_tactics: bool = false) -> Dictionary:
 	_zero_buffer()
 	var counts := {
 		"enemies": 0,
@@ -43,6 +43,8 @@ func extract(main_node: Node, player_node: Node2D) -> Dictionary:
 		"spawns": 0,
 		"pickups": 0,
 	}
+	if include_tactics:
+		counts["hostile_spawns_mask"] = 0
 	if not is_instance_valid(main_node) or not is_instance_valid(player_node):
 		return {"obs": _obs_buf, "counts": counts}
 
@@ -124,6 +126,10 @@ func extract(main_node: Node, player_node: Node2D) -> Dictionary:
 		var rel := sp.global_position - p_pos
 		var t_left := _read_spawn_time_left(sp)
 		var base := c + i * SPAWN_DIM
+		# Local Mod metadata. The TCP bridge serializes only the four group counts.
+		if include_tactics and (not sp is EntityBirth or (sp.type == EntityType.ENEMY
+				and sp.request != null and sp.request.charmed_by == -1)):
+			counts["hostile_spawns_mask"] |= 1 << i
 		_obs_buf[base + 0] = clamp(rel.x / POS_SCALE, -3.0, 3.0)
 		_obs_buf[base + 1] = clamp(rel.y / POS_SCALE, -3.0, 3.0)
 		_obs_buf[base + 2] = clamp(t_left / SPAWN_TIME_SCALE, 0.0, 2.0)

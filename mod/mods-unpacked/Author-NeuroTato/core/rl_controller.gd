@@ -400,7 +400,7 @@ func _step_mod_inference() -> void:
 		return
 	_frames_in_step = 0
 	if _inference != null and _inference.is_ready():
-		var snap: Dictionary = _extractor.extract(_main_node, _player_node)
+		var snap: Dictionary = _extractor.extract(_main_node, _player_node, true)
 		current_action_vec = _inference.predict_direction(snap["obs"], snap["counts"])
 	else:
 		current_action_vec = Vector2.ZERO

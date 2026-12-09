@@ -3,7 +3,7 @@
 面向《土豆兄弟》（Brotato）的**接口化强化学习训练框架**与**零依赖 Godot 3.5 自动战斗 Mod**。
 
 - **训练期（Teacher）**：通过 Godot 3.5 原生 TCP 二进制锁步协议直接提取游戏场景树内的实体状态，在 PyTorch 中多进程并发训练 `Entity-Attention` 强化学习策略（无需视觉采集、零 Sim-to-Real 误差）。
-- **部署期（Student Mod）**：将大模型蒸馏为 ~2.7 万参数的轻量 MLP，权重导出为 ~110 KB 的 `policy.bin`，通过纯 GDScript 前向推理器打包为标准 ModLoader 6.x `.zip`——玩家订阅后**无需 Python 环境**，战斗中按 `F8` 一键切换 AI 接管与手操。
+- **部署期（Student Mod）**：将大模型蒸馏为轻量 MLP，权重导出为 `policy.bin`，通过纯 GDScript 前向推理器打包为标准 ModLoader 6.x `.zip`——玩家订阅后**无需 Python 环境**，战斗中按 `F8` 一键切换 AI 接管与手操。
 
 > **合规声明**：本仓库不包含任何原版《土豆兄弟》的代码、场景或美术资产。本地训练需使用你合法拥有的正版游戏解包工程，且 `.gitignore` 已默认隔离原版目录。
 
@@ -70,6 +70,7 @@ python -m rl.distill \
   --teacher-ckpt checkpoints/<run>/best.pt \
   --godot-exe "D:\path\to\Godot_v3.5.exe" \
   --project-dir "D:\path\to\brotato_src" \
+  --through-wave 5 \
   --save-dataset checkpoints/teacher_rollouts.npz \
   --output checkpoints/student_best.pt
 
@@ -83,8 +84,8 @@ python scripts/pack_mod.py
 ### 局内使用（Mod 模式）
 
 1. 将生成的 `dist/Author-NeuroTato-v0.1.0.zip` 放入游戏的 Mod 目录（或通过 Steam 创意工坊订阅）。
-2. 正常启动《土豆兄弟》，进入战斗后按 `F8` 即可随时开关 AI 自动走位。
-3. 商店和升级默认手动操作。按 `F9` 可为已启用的 `F8` 再开启单人商店辅助，自动选择升级、处理宝箱和购置武器。手动按 Go 开始下一波。
+2. 正常启动《土豆兄弟》，进入战斗后按 `F8` 即可随时开关 AI 自动走位。如果游戏原本用 `F8` 打开错误报告，Mod 会把错误报告快捷键改为 `F7`。
+3. 按 `F9` 可随时开关单人波间自动操作。启用后，Mod 会处理宝箱、选择升级、购买武器和道具，按需刷新或锁定商店商品，最后自动按 Go 进入下一波。和 `F8` 一起启用即可连续自动游玩。
 
 ---
 

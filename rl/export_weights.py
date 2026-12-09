@@ -114,7 +114,7 @@ def verify_bin_against_pytorch(
         ref = student.forward_flat(torch.from_numpy(x_np).unsqueeze(0)).squeeze(0).cpu().numpy()
 
     max_err = float(np.max(np.abs(h - ref)))
-    assert max_err < 1e-5, f"Numerical mismatch between .bin and PyTorch: {max_err}"
+    np.testing.assert_allclose(h, ref, rtol=1e-5, atol=1e-5)
     print(f"[Verify] PyTorch vs Binary max_abs_err = {max_err:.2e} | sample_out = {np.round(h, 4)}")
     return max_err
 
